@@ -139,7 +139,7 @@ function build(d: SystemInfoData): string {
         `Busiest · ${escapeHtml(d.top.name)}`,
         `${pct(d.top.cpu)} · ${num(gb(d.top.mem_gb))} GB`,
         tipHtml("Busiest program", [
-          ["Counts", "The program that used the most CPU over the last 15 seconds, all its processes together, and its memory."],
+          ["Counts", "The program that used the most CPU over the last 30 seconds, all its processes together, and its memory."],
         ]),
       )
     : "";

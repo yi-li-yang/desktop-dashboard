@@ -3,7 +3,7 @@
 //!
 //! The box must cost the machine nothing it can notice. So: no child
 //! processes, no driver, no administrator rights; the cheap readings run on
-//! every poll and the one costly reading (the process list) on every fifth.
+//! every poll and the one costly reading (the process list) on every tenth.
 
 use super::{ProviderError, StatProvider};
 use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 const POLL: Duration = Duration::from_secs(3);
-/// The process list is read on every Nth poll (15 s).
-const PROCESS_EVERY: u32 = 5;
+/// The process list is read on every Nth poll (30 s).
+const PROCESS_EVERY: u32 = 10;
 /// Where the round trip is timed to: a TCP handshake with Cloudflare's public
 /// resolver. ICMP needs administrator rights on Windows; a handshake takes
 /// the same round trip.
@@ -197,7 +197,7 @@ impl StatProvider for SystemInfoProvider {
         sys.refresh_memory();
         let cores = sys.cpus().len();
         // A program's CPU use is also measured between two reads. The second
-        // poll reads the list again so the line appears after 3 s, not 15.
+        // poll reads the list again so the line appears after 3 s, not 30.
         if local.polls % PROCESS_EVERY == 0 || local.polls == 1 {
             sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,

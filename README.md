@@ -25,11 +25,11 @@ Says whether the machine keeps up with a game, a training run or a build. It rea
 - **CPU**: average use of all cores, and the busiest core (one core near 100% can hold a game back while the average stays low).
 - **GPU power** and fan speed.
 - **Ping**: the time of one TCP handshake with `1.1.1.1:443` (`PING_TARGET` in `system_info.rs`). ICMP needs administrator rights on Windows; a handshake takes the same round trip.
-- **Busiest**: the program that used the most CPU over the last 15 seconds, all its processes together.
+- **Busiest**: the program that used the most CPU over the last 30 seconds, all its processes together.
 
 There is no CPU temperature: Windows gives it only to programs with a kernel driver, and the value it does give without one is a motherboard zone, not the processor.
 
-The box is built to cost nothing you can notice: no child processes, no driver, no administrator rights. CPU and memory come from `sysinfo`, the GPU from the NVIDIA driver's own library (`nvml-wrapper`; without an NVIDIA driver the GPU rows are left out). The process list is the one costly reading, so it runs every 15 seconds. Measured on a release build, the readings use about 0.4% of one core.
+The box is built to cost nothing you can notice: no child processes, no driver, no administrator rights. CPU and memory come from `sysinfo`, the GPU from the NVIDIA driver's own library (`nvml-wrapper`; without an NVIDIA driver the GPU rows are left out). The process list is the one costly reading, so it runs every 30 seconds. Measured on a release build, the readings use about 0.5% of one core.
 
 ## Keeping usage credits off
 
