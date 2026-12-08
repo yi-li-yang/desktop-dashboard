@@ -8,6 +8,7 @@ import {
   type StatsPayload,
 } from "./cards/claude-usage";
 import { renderOctopusAgile, tickAgile } from "./cards/octopus-agile";
+import { renderSystemInfo, systemMeta } from "./cards/system-info";
 import { createFrame, readLayout, wireInteractions, type CardFrame, type Layout } from "./card-frame";
 import { initTooltips } from "./tooltip";
 import { monoNumbers } from "./num";
@@ -37,17 +38,26 @@ const CARDS: Record<string, CardDef> = {
     meta: (p) => (p.data?.region ? `Region ${p.data.region}` : ""),
     tick: tickAgile,
   },
+  "system-info": {
+    title: "System",
+    render: renderSystemInfo,
+    meta: (p) => systemMeta(p.data),
+  },
 };
 
 const frames: Record<string, CardFrame> = {};
 const lastFetched: Record<string, number> = {};
+
+let windowHeight = 0;
 
 function adjustWindowSize(): void {
   requestAnimationFrame(() => {
     const widget = document.querySelector<HTMLElement>("#widget");
     if (!widget) return;
     const height = Math.ceil(widget.getBoundingClientRect().height);
-    if (height > 60) {
+    // The System box redraws every 3 s; only a changed height is worth a call.
+    if (height > 60 && height !== windowHeight) {
+      windowHeight = height;
       invoke("resize_window", { height });
     }
   });

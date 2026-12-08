@@ -1,9 +1,9 @@
 # desktop-dashboard
 
-![desktop-dashboard preview: the widget in its dark and light themes, with Claude usage (session and weekly quota bars, extra spending, prepaid credits) above Octopus Agile (current price, half-hourly bar chart, below-average windows). All data is invented.](docs/preview.webp)
+![desktop-dashboard preview: the widget in its dark and light themes, with Claude usage (session and weekly quota bars, extra spending, prepaid credits) above Octopus Agile (current price, half-hourly bar chart, below-average windows) and System (GPU, VRAM, CPU and RAM bars, GPU power, ping, busiest program). All data is invented.](docs/preview.webp)
 
 A small desktop widget (Tauri v2) made of independent sections: live Claude Code usage
-(session, weekly and model-scoped quota such as Fable, with reset countdowns; free limit resets and free credits; spending and prepaid credits) and today's Octopus Agile electricity prices.
+(session, weekly and model-scoped quota such as Fable, with reset countdowns; free limit resets and free credits; spending and prepaid credits), today's Octopus Agile electricity prices, and how hard this machine is working.
 
 ## How it works
 
@@ -15,6 +15,21 @@ A small desktop widget (Tauri v2) made of independent sections: live Claude Code
 - The Claude box's **Extra Spending** row shows this month's usage credit spend, also while credits are off, and opens claude.ai's usage settings (see below).
 - Every block is its own section with a title row. **Click the title to collapse** the box to just its title (click again to expand), and **drag the title up or down to reorder** the boxes. Order and collapsed state are saved in `settings.json` and restored on launch.
 - Frameless window on a matte surface at 96% opacity; drag it anywhere by the header — position is remembered. Dark by default; light follows the system setting.
+
+## The System box
+
+Says whether the machine keeps up with a game, a training run or a build. It reads every 3 seconds:
+
+- **GPU** (NVIDIA): how busy it is and its core temperature, marked "hot" from 80°C. The temperature is also the badge on the title row, so it shows while the box is collapsed.
+- **VRAM** and **RAM**: used of total. The bars go ochre from 70% and rust from 90%.
+- **CPU**: average use of all cores, and the busiest core (one core near 100% can hold a game back while the average stays low).
+- **GPU power** and fan speed.
+- **Ping**: the time of one TCP handshake with `1.1.1.1:443` (`PING_TARGET` in `system_info.rs`). ICMP needs administrator rights on Windows; a handshake takes the same round trip.
+- **Busiest**: the program that used the most CPU over the last 15 seconds, all its processes together.
+
+There is no CPU temperature: Windows gives it only to programs with a kernel driver, and the value it does give without one is a motherboard zone, not the processor.
+
+The box is built to cost nothing you can notice: no child processes, no driver, no administrator rights. CPU and memory come from `sysinfo`, the GPU from the NVIDIA driver's own library (`nvml-wrapper`; without an NVIDIA driver the GPU rows are left out). The process list is the one costly reading, so it runs every 15 seconds. Measured on a release build, the readings use about 0.4% of one core.
 
 ## Keeping usage credits off
 

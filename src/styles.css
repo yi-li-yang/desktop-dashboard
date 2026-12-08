@@ -700,3 +700,14 @@ button:focus-visible {
 #widget-status.stale {
   color: var(--ink);
 }
+
+/* System box: the small one-line readings under the bars, and a reading past
+   its warning level (the word beside it says the same without colour). */
+.sys-lines {
+  margin-top: var(--space-1);
+}
+
+.kv-value b.sys-warn,
+.usage-remaining b.sys-warn {
+  color: var(--data-rust);
+}
