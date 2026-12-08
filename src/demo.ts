@@ -11,6 +11,7 @@
 import type { InvokeArgs } from "@tauri-apps/api/core";
 import type { ClaudeUsageData, StatsPayload } from "./cards/claude-usage";
 import type { AgileData, AgileSlot } from "./cards/octopus-agile";
+import type { SystemInfoData } from "./cards/system-info";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -100,6 +101,26 @@ function octopusAgile(now: number): AgileData {
   return { region: "C", product: "AGILE-DEMO", slots };
 }
 
+// An invented machine in the middle of a game: no real hardware was read.
+function systemInfo(): SystemInfoData {
+  return {
+    cpu: { usage: 31, busiest_core: 88, cores: 16 },
+    memory: { used_gb: 18.6, total_gb: 32, percent: 58.1 },
+    gpu: {
+      name: "Demo GPU",
+      usage: 94,
+      temp_c: 68,
+      vram_used_gb: 9.4,
+      vram_total_gb: 16,
+      vram_percent: 58.8,
+      power_w: 212,
+      fan_pct: 47,
+    },
+    ping_ms: 14,
+    top: { name: "game.exe", cpu: 22, mem_gb: 7.3 },
+  };
+}
+
 function payload<T>(data: T): StatsPayload<T> {
   return { ok: true, data, fetched_at: Date.now() - MIN, next_poll_secs: 300 };
 }
@@ -132,7 +153,9 @@ export async function invoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
         ? payload(claudeUsage(now))
         : a.providerId === "octopus-agile"
           ? payload(octopusAgile(now))
-          : null,
+          : a.providerId === "system-info"
+            ? payload(systemInfo())
+            : null,
     resize_window: () => postHeight(Number(a.height)),
   };
   return (answers[cmd]?.() ?? null) as T;

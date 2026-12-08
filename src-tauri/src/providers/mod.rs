@@ -1,6 +1,7 @@
 pub mod claude_usage;
 pub mod octopus_agile;
 pub mod prepaid_ledger;
+pub mod system_info;
 
 use std::time::Duration;
 
@@ -48,5 +49,6 @@ pub fn all() -> Vec<Box<dyn StatProvider>> {
     vec![
         Box::new(claude_usage::ClaudeUsageProvider::new()),
         Box::new(octopus_agile::OctopusAgileProvider::new()),
+        Box::new(system_info::SystemInfoProvider::new()),
     ]
 }

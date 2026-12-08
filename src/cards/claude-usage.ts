@@ -219,7 +219,7 @@ export async function loadBudget(): Promise<void> {
 
 // Quota used: sky while there is room, ochre from 70%, rust from 90%. The
 // "% left" number beside each bar says the same thing without colour.
-function barColor(utilization: number): string {
+export function barColor(utilization: number): string {
   if (utilization >= 90) return "var(--data-rust)";
   if (utilization >= 70) return "var(--data-ochre)";
   return "var(--data-sky)";
@@ -273,7 +273,7 @@ function shortDate(iso: string | null): string {
   return isNaN(d.getTime()) ? "" : `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
-function escapeHtml(s: string): string {
+export function escapeHtml(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 }
 
