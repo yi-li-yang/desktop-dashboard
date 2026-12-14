@@ -2,7 +2,7 @@
   "_comment": "How auto-generate-preview-image captures this app: the widget in demo mode, dark and light side by side (docs/preview/preview.html).",
   "url": "http://localhost:1430/docs/preview/preview.html",
   "data": "invented",
-  "dataNote": "The widget reads its data over Tauri IPC, so `npm run demo` swaps those calls for src/demo.ts: invented usage, quota, spending, credits and a made-up day of Agile prices. No account, credentials or provider API is read.",
+  "dataNote": "The widget reads its data over Tauri IPC, so `npm run demo` swaps those calls for src/demo.ts: invented usage, quota, spending, credits and a made-up day of Agile prices and made-up savings against Flexible. No account, credentials or provider API is read.",
   "watch": ["src/", "index.html", "docs/preview/preview.html"],
   "start": {
     "command": "npm run demo",

@@ -10,11 +10,37 @@ A small desktop widget (Tauri v2) made of independent sections: live Claude Code
 - Reads the OAuth token Claude Code stores in `~/.claude/.credentials.json` (login with `claude` first).
 - Polls the same endpoint that powers Claude Code's `/usage` (`GET https://api.anthropic.com/api/oauth/usage`) every 5 minutes, with exponential backoff on rate limits (the endpoint is undocumented and strict about polling).
 - Asks that endpoint with `?cedar_ember=1` and the Claude Code CLI user agent; without both, it leaves out the free limit resets. The plan badge (for example `max 5x`) comes from the account profile, because the plan stored in the credentials file can be out of date after an upgrade.
-- Also shows today's (and, once published, tomorrow's) Octopus Agile half-hourly prices for region C (London; `REGION` in `octopus_agile.rs`) from the public Octopus API (no key): the current price, below-average windows, and a "Paid to use" label with an edged section when the price is negative.
+- Also shows today's (and, once published, tomorrow's) Octopus Agile half-hourly prices for region C (London; `REGION` in `octopus_agile.rs`) from the public Octopus API (no key): the current price, each day's lowest and highest half hour, below-average windows, and a "Paid to use" label with an edged section when the price is negative. With your own Octopus API key it also shows what your tariff saved against Flexible Octopus this month (see below).
 - Hover over a row in the Claude box to see what it counts (which models and which apps), when it resets, and what happens at the limit.
 - The Claude box's **Extra Spending** row shows this month's usage credit spend, also while credits are off, and opens claude.ai's usage settings (see below).
 - Every block is its own section with a title row. **Click the title to collapse** the box to just its title (click again to expand), and **drag the title up or down to reorder** the boxes. Order and collapsed state are saved in `settings.json` and restored on launch.
 - Frameless window on a matte surface at 96% opacity; drag it anywhere by the header — position is remembered. Dark by default; light follows the system setting.
+
+## Agile against Flexible
+
+The last line of the Agile box says how much your tariff saved this month against
+Flexible Octopus, the standard variable tariff. A negative amount means Flexible would
+have been cheaper. Hover over it for the kWh, both costs and last month's result.
+
+- It prices your own half-hourly meter readings both ways: at the rates of the tariff
+  you were on in each half hour, and at the Flexible rates in force then (Flexible
+  changes every quarter). Both sides include the daily standing charge, inc VAT, paid by
+  direct debit.
+- Readings reach the Octopus API a day or two late, so the month runs "to" the last
+  reading. In the first days of a month it shows last month.
+- The region comes from your tariff code, and the account is read every 6 hours.
+- Only single-rate meters are compared; an Economy 7 tariff shows "unavailable".
+
+It needs your API key (Octopus account → Personal details → API access) and account
+number in `%APPDATA%\com.yili.desktop-dashboard\octopus.json`, next to `settings.json`:
+
+```json
+{ "api_key": "sk_live_…", "account": "A-1234ABCD" }
+```
+
+The file is read on every price poll (30 minutes) and never leaves your machine. Without
+it the line says "add API key" and the prices work as before. The widget only reads
+the account.
 
 ## The System box
 
@@ -74,7 +100,7 @@ run `auto-generate-preview-image capture` (spec in `preview.json`).
 The look follows Yili Yang's visual system 1.0.0 (`DESIGN.md`; the token and font
 files are copied into `src/vp/`). The accent is lichen and marks the one action,
 **Change limit**. Data colours mark data only: quota bars go sky, ochre from 70%,
-rust from 90%; cheap Agile half hours are spruce.
+rust from 90%; cheap Agile half hours and money saved against Flexible are spruce, money lost rust.
 
 ## Build
 

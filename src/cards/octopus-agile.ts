@@ -1,4 +1,5 @@
-import type { StatsPayload } from "./claude-usage";
+import { escapeHtml, type StatsPayload } from "./claude-usage";
+import { tipHtml } from "../tooltip";
 
 export interface AgileSlot {
   start: string;
@@ -6,10 +7,37 @@ export interface AgileSlot {
   p: number; // p/kWh inc VAT
 }
 
+/** One London month of your meter readings, priced both ways. Pence inc VAT. */
+export interface SavingsMonth {
+  month: string; // YYYY-MM
+  days: number;
+  kwh: number;
+  actual_p: number;
+  flexible_p: number;
+  standing_actual_p: number;
+  standing_flexible_p: number;
+  saved_p: number;
+  skipped_slots: number;
+}
+
+/** What your tariff saved against Flexible Octopus (octopus_account.rs). */
+export interface AgileSavings {
+  status: "ok" | "no_key" | "error";
+  message?: string;
+  /** Set when the last read failed and older totals are shown. */
+  stale?: string;
+  tariff?: string | null;
+  flexible?: string;
+  through?: string | null;
+  this_month?: SavingsMonth;
+  last_month?: SavingsMonth;
+}
+
 export interface AgileData {
   region: string;
   product: string;
   slots: AgileSlot[];
+  savings?: AgileSavings;
 }
 
 export interface AgileWindow {
@@ -23,6 +51,8 @@ export interface AgileWindow {
 interface DayView {
   slots: AgileSlot[];
   avg: number;
+  low: AgileSlot;
+  high: AgileSlot;
 }
 
 export interface AgileAnalysis {
@@ -48,7 +78,11 @@ const clock = (ms: number) => timeFmt.format(ms);
 const mean = (xs: AgileSlot[]) => xs.reduce((s, x) => s + x.p, 0) / xs.length;
 
 function dayView(slots: AgileSlot[]): DayView | null {
-  return slots.length ? { slots, avg: mean(slots) } : null;
+  if (!slots.length) return null;
+  // The first of equal prices wins, so ties name the earliest half hour.
+  const low = slots.reduce((a, b) => (b.p < a.p ? b : a));
+  const high = slots.reduce((a, b) => (b.p > a.p ? b : a));
+  return { slots, avg: mean(slots), low, high };
 }
 
 /** Merges consecutive below-average slots of one day into windows. */
@@ -113,6 +147,9 @@ export function analyze(slots: AgileSlot[], now: number): AgileAnalysis {
 }
 
 const fmtP = (p: number) => `${p.toFixed(2)}p`;
+const fmtP1 = (p: number) => `${p.toFixed(1)}p`;
+const slotTime = (s: AgileSlot) => clock(Date.parse(s.start));
+const slotSpan = (s: AgileSlot) => `${slotTime(s)}–${clock(Date.parse(s.end))}`;
 
 function chart(day: DayView, scale: { min: number; max: number }, now: number, label: string): string {
   const { min, max } = scale;
@@ -139,9 +176,18 @@ function chart(day: DayView, scale: { min: number; max: number }, now: number, l
     .join("");
 
   const zero = min < 0 ? `<line class="agile-zero" x1="0" x2="${n}" y1="${y0}" y2="${y0}"/>` : "";
+  const tip = tipHtml(label, [
+    ["Low", `${fmtP(day.low.p)} at ${slotSpan(day.low)}`],
+    ["Avg", fmtP(day.avg)],
+    ["High", `${fmtP(day.high.p)} at ${slotSpan(day.high)}`],
+  ]);
   return `
     <div class="agile-chart-label">${label}<span>avg ${fmtP(day.avg)}</span></div>
-    <svg class="agile-chart" viewBox="0 0 ${n} ${H}" preserveAspectRatio="none">${zero}${bars}</svg>`;
+    <svg class="agile-chart" viewBox="0 0 ${n} ${H}" preserveAspectRatio="none">${zero}${bars}</svg>
+    <div class="agile-extremes" data-tip="${escapeHtml(tip)}">
+      <span>↓ ${fmtP(day.low.p)} ${slotTime(day.low)}</span>
+      <span>↑ ${fmtP(day.high.p)} ${slotTime(day.high)}</span>
+    </div>`;
 }
 
 function windowsList(windows: AgileWindow[], now: number): string {
@@ -196,8 +242,88 @@ function build(data: AgileData, now: number): { html: string; negative: boolean 
   const html = `
     ${nowHtml}
     ${charts}
-    ${windowsList(a.windows, now)}`;
+    ${windowsList(a.windows, now)}
+    ${savingsLine(data.savings)}`;
   return { html, negative };
+}
+
+// ---- Savings against Flexible Octopus
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const dateFmt = new Intl.DateTimeFormat("en-GB", { timeZone: TZ, day: "numeric", month: "short" });
+
+const monthName = (ym: string) => MONTHS[Number(ym.slice(5, 7)) - 1] ?? ym;
+const pounds = (pence: number) => `£${(Math.abs(pence) / 100).toFixed(2)}`;
+const signedPounds = (pence: number) => `${pence < 0 ? "−" : ""}${pounds(pence)}`;
+
+/** "Agile" for any Agile product code, else the code itself. */
+const tariffName = (code: string | null | undefined) =>
+  !code ? "your tariff" : code.startsWith("AGILE-") ? "Agile" : code;
+
+const KEY_HELP =
+  "Put your Octopus API key and account number in octopus.json in " +
+  "%APPDATA%\\com.yili.desktop-dashboard, as " +
+  '{"api_key": "sk_live_…", "account": "A-…"}. The key is under Personal details → ' +
+  "API access in your Octopus account. The widget only reads the account. " +
+  "It picks the file up on the next price poll (30 min) or at restart.";
+
+function savingsRow(label: string, value: string, valueCls: string, tip: string): string {
+  return `
+    <div class="agile-savings" data-tip="${escapeHtml(tip)}">
+      <span class="agile-savings-label">${label}</span>
+      <span class="agile-savings-value ${valueCls}">${value}</span>
+    </div>`;
+}
+
+function monthRows(m: SavingsMonth, name: string): [string, string][] {
+  const unit = (total: number, standing: number) =>
+    m.kwh > 0 ? ` · ${fmtP1((total - standing) / m.kwh)}/kWh` : "";
+  return [
+    ["Used", `${m.kwh.toFixed(1)} kWh over ${m.days} day${m.days === 1 ? "" : "s"}`],
+    [name.slice(0, 6), `${pounds(m.actual_p)}${unit(m.actual_p, m.standing_actual_p)}`],
+    ["Flex", `${pounds(m.flexible_p)}${unit(m.flexible_p, m.standing_flexible_p)}`],
+  ];
+}
+
+function savingsLine(sv: AgileSavings | undefined): string {
+  if (!sv) return "";
+  if (sv.status === "no_key") {
+    return savingsRow("Saved vs Flexible", "add API key", "muted", tipHtml("Savings vs Flexible Octopus", [["How", escapeHtml(KEY_HELP)]]));
+  }
+  if (sv.status !== "ok" || !sv.this_month || !sv.last_month) {
+    return savingsRow(
+      "Saved vs Flexible",
+      "unavailable",
+      "muted",
+      tipHtml("Savings vs Flexible Octopus", [["Error", escapeHtml(sv.message ?? "Unknown error")]]),
+    );
+  }
+
+  // Early in a month there may be no readings yet: show last month instead.
+  const useThis = sv.this_month.days > 0;
+  const m = useThis ? sv.this_month : sv.last_month;
+  if (m.days === 0) {
+    return savingsRow("Saved vs Flexible", "no readings yet", "muted", tipHtml("Savings vs Flexible Octopus", [["Note", "No meter readings for this month or last month yet."]]));
+  }
+
+  const name = tariffName(sv.tariff);
+  const through = sv.through ? dateFmt.format(Date.parse(sv.through) - 1000) : null;
+  const label = useThis
+    ? `Saved vs Flexible${through ? `, to ${through}` : ""}`
+    : `Saved vs Flexible in ${monthName(m.month)}`;
+  const cls = m.saved_p < 0 ? "saved-neg" : "saved-pos";
+
+  const rows = monthRows(m, name);
+  rows.push(["Note", "Both include the daily standing charge. Readings arrive a day or two late."]);
+  if (useThis && sv.last_month.days > 0) {
+    rows.push([monthName(sv.last_month.month), `${sv.last_month.saved_p < 0 ? "cost" : "saved"} ${pounds(sv.last_month.saved_p)}`]);
+  }
+  if (m.skipped_slots > 0) rows.push(["Gaps", `${m.skipped_slots} half hours had no rate and are left out`]);
+  if (sv.stale) rows.push(["Stale", escapeHtml(`Last read failed: ${sv.stale}`)]);
+  const span = useThis ? (through ? `1–${through}` : "this month") : monthName(m.month);
+  const title = `${name} vs Flexible Octopus, ${span}`;
+
+  return savingsRow(label, signedPounds(m.saved_p), cls, tipHtml(escapeHtml(title), rows));
 }
 
 const cache = new WeakMap<HTMLElement, AgileData>();

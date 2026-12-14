@@ -10,11 +10,12 @@
 
 import type { InvokeArgs } from "@tauri-apps/api/core";
 import type { ClaudeUsageData, StatsPayload } from "./cards/claude-usage";
-import type { AgileData, AgileSlot } from "./cards/octopus-agile";
+import type { AgileData, AgileSavings, AgileSlot, SavingsMonth } from "./cards/octopus-agile";
 import type { SystemInfoData } from "./cards/system-info";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 function claudeUsage(now: number): ClaudeUsageData {
@@ -98,7 +99,36 @@ function octopusAgile(now: number): AgileData {
     end: iso(start + (i + 1) * 30 * MIN),
     p,
   }));
-  return { region: "C", product: "AGILE-DEMO", slots };
+  return { region: "C", product: "AGILE-DEMO", slots, savings: agileSavings(now, start) };
+}
+
+/** An invented household: about 9 kWh a day, cheaper on Agile than on Flexible. */
+function demoMonth(month: string, days: number): SavingsMonth {
+  const kwh = Math.round(days * 9.4 * 10) / 10;
+  const r = (x: number) => Math.round(x * 100) / 100;
+  const standing_actual_p = r(days * 37.65);
+  const standing_flexible_p = r(days * 41.39);
+  const actual_p = r(kwh * 17.2 + standing_actual_p);
+  const flexible_p = r(kwh * 24.5 + standing_flexible_p);
+  return {
+    month, days, kwh, actual_p, flexible_p, standing_actual_p, standing_flexible_p,
+    saved_p: r(flexible_p - actual_p), skipped_slots: 0,
+  };
+}
+
+function agileSavings(now: number, todayStart: number): AgileSavings {
+  const [y, m, d] = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(now).split("-").map(Number);
+  const ym = (yy: number, mm: number) => `${yy}-${String(mm).padStart(2, "0")}`;
+  const [py, pm] = m === 1 ? [y - 1, 12] : [y, m - 1];
+  const days = Math.max(0, d - 2); // readings run two days behind
+  return {
+    status: "ok",
+    tariff: "AGILE-DEMO",
+    flexible: "VAR-DEMO",
+    through: iso(todayStart - DAY),
+    this_month: demoMonth(ym(y, m), days),
+    last_month: demoMonth(ym(py, pm), new Date(Date.UTC(py, pm, 0)).getUTCDate()),
+  };
 }
 
 // An invented machine in the middle of a game: no real hardware was read.
