@@ -43,6 +43,13 @@ pub fn load_config() -> Result<Option<Config>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("Can't read octopus.json: {e}")),
     };
+    parse_config(&text)
+}
+
+fn parse_config(text: &str) -> Result<Option<Config>, String> {
+    // A pasted key or account number often brings a line break inside the quotes,
+    // which JSON does not allow. Neither value can hold one, so drop them first.
+    let text: String = text.chars().filter(|c| !matches!(c, '\r' | '\n' | '\t')).collect();
     let mut cfg: Config =
         serde_json::from_str(&text).map_err(|e| format!("octopus.json is not valid: {e}"))?;
     cfg.api_key = cfg.api_key.trim().to_string();
@@ -421,6 +428,17 @@ mod tests {
 
     fn t(s: &str) -> i64 {
         parse_iso(s).unwrap()
+    }
+
+    #[test]
+    fn config_tolerates_pasted_line_breaks() {
+        let cfg = parse_config("{ \"api_key\": \"sk_test_abc\t\", \"account\": \"A-1234ABCD\r\n\r\n\" }\r\n")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cfg.api_key, "sk_test_abc");
+        assert_eq!(cfg.account, "A-1234ABCD");
+        assert!(parse_config("{ \"api_key\": \"\", \"account\": \"\" }").unwrap().is_none());
+        assert!(parse_config("not json").is_err());
     }
 
     fn flat(p: f64, from: &str) -> Vec<Rate> {
