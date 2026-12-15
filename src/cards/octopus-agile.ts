@@ -1,5 +1,5 @@
 import { escapeHtml, type StatsPayload } from "./claude-usage";
-import { tipHtml } from "../tooltip";
+import { tipHtml, tipRows } from "../tooltip";
 
 export interface AgileSlot {
   start: string;
@@ -44,14 +44,6 @@ export interface AgileData {
   savings?: AgileSavings;
 }
 
-export interface AgileWindow {
-  start: number;
-  end: number;
-  avg: number;
-  day: "today" | "tomorrow";
-  cheapest: boolean;
-}
-
 interface DayView {
   slots: AgileSlot[];
   avg: number;
@@ -63,11 +55,9 @@ export interface AgileAnalysis {
   current: AgileSlot | null;
   today: DayView | null;
   tomorrow: DayView | null;
-  windows: AgileWindow[];
 }
 
 const TZ = "Europe/London";
-const MAX_WINDOWS = 3;
 
 const dayFmt = new Intl.DateTimeFormat("en-CA", { timeZone: TZ });
 const timeFmt = new Intl.DateTimeFormat("en-GB", {
@@ -89,36 +79,6 @@ function dayView(slots: AgileSlot[]): DayView | null {
   return { slots, avg: mean(slots), low, high };
 }
 
-/** Merges consecutive below-average slots of one day into windows. */
-function belowAverageRuns(day: DayView, which: AgileWindow["day"], now: number): AgileWindow[] {
-  const runs: AgileSlot[][] = [];
-  let run: AgileSlot[] = [];
-  for (const s of day.slots) {
-    const contiguous = run.length && run[run.length - 1].end === s.start;
-    if (s.p < day.avg) {
-      if (run.length && !contiguous) {
-        runs.push(run);
-        run = [];
-      }
-      run.push(s);
-    } else if (run.length) {
-      runs.push(run);
-      run = [];
-    }
-  }
-  if (run.length) runs.push(run);
-
-  return runs
-    .map((r) => ({
-      start: Date.parse(r[0].start),
-      end: Date.parse(r[r.length - 1].end),
-      avg: mean(r),
-      day: which,
-      cheapest: false,
-    }))
-    .filter((w) => w.end > now);
-}
-
 /** Pure: derives everything the card shows from the raw slots and a clock. */
 export function analyze(slots: AgileSlot[], now: number): AgileAnalysis {
   const todayKey = dayKey(now);
@@ -138,16 +98,7 @@ export function analyze(slots: AgileSlot[], now: number): AgileAnalysis {
   const current =
     slots.find((s) => Date.parse(s.start) <= now && now < Date.parse(s.end)) ?? null;
 
-  const all = [
-    ...(today ? belowAverageRuns(today, "today", now) : []),
-    ...(tomorrow ? belowAverageRuns(tomorrow, "tomorrow", now) : []),
-  ];
-  // Keep the cheapest few, shown in time order; flag the single cheapest.
-  const picked = [...all].sort((a, b) => a.avg - b.avg).slice(0, MAX_WINDOWS);
-  if (picked.length) picked[0].cheapest = true;
-  const windows = picked.sort((a, b) => a.start - b.start);
-
-  return { current, today, tomorrow, windows };
+  return { current, today, tomorrow };
 }
 
 const fmtP = (p: number) => `${p.toFixed(2)}p`;
@@ -194,21 +145,6 @@ function chart(day: DayView, scale: { min: number; max: number }, now: number, l
     </div>`;
 }
 
-function windowsList(windows: AgileWindow[], now: number): string {
-  if (!windows.length) return "";
-  const rows = windows
-    .map((w) => {
-      const live = w.start <= now && now < w.end;
-      const when = `${w.day === "tomorrow" ? "Tomorrow " : ""}${clock(w.start)}–${clock(w.end)}`;
-      return `<div class="agile-window${w.cheapest ? " cheapest" : ""}${live ? " live" : ""}">
-        <span class="agile-window-time">${when}${live ? " <em>now</em>" : ""}</span>
-        <span class="agile-window-price">${w.cheapest ? "cheapest · " : ""}avg ${fmtP(w.avg)}</span>
-      </div>`;
-    })
-    .join("");
-  return `<div class="agile-windows"><div class="agile-sub">Below-average windows</div>${rows}</div>`;
-}
-
 function build(data: AgileData, now: number): { html: string; negative: boolean } {
   const a = analyze(data.slots, now);
   const cur = a.current;
@@ -227,7 +163,7 @@ function build(data: AgileData, now: number): { html: string; negative: boolean 
       : `<span class="agile-cue ${below ? "cue-low" : "cue-high"}">${below ? "▼ below average" : "▲ above average"}</span>`;
     nowHtml = `
       <div class="agile-now">
-        <span class="agile-price${negative ? " neg" : below ? " low" : ""}">${fmtP(cur.p)}<small>/kWh</small></span>
+        <span class="agile-price ${negative ? "neg" : below ? "low" : "high"}">${fmtP(cur.p)}<small>/kWh</small></span>
         ${cue}
       </div>
       <div class="agile-until">until ${clock(Date.parse(cur.end))}</div>`;
@@ -246,7 +182,6 @@ function build(data: AgileData, now: number): { html: string; negative: boolean 
   const html = `
     ${nowHtml}
     ${charts}
-    ${windowsList(a.windows, now)}
     ${savingsLine(data.savings)}`;
   return { html, negative };
 }
@@ -319,20 +254,64 @@ function savingsLine(sv: AgileSavings | undefined): string {
   const label = `Saved vs Flexible since ${monthName(sinceYm)}${yearSuffix}`;
   const cls = m.saved_p < 0 ? "saved-neg" : "saved-pos";
 
-  const rows = monthRows(m, name);
-  // Newest months last; keep the tooltip to about a year.
-  for (const mo of sv.months.slice(-13)) {
-    const yr = mo.month.slice(0, 4);
-    const moLabel = monthName(mo.month) + (yr === thisYear ? "" : ` ’${yr.slice(2)}`);
-    rows.push([moLabel, `<span class="${mo.saved_p < 0 ? "saved-neg" : "saved-pos"}">${signedPounds(mo.saved_p)}</span>`]);
-  }
-  rows.push(["Note", "Both include the daily standing charge. Readings arrive a day or two late."]);
-  if (m.skipped_slots > 0) rows.push(["Gaps", `${m.skipped_slots} half hours had no rate and are left out`]);
-  if (sv.stale) rows.push(["Stale", escapeHtml(`Last read failed: ${sv.stale}`)]);
+  const notes: [string, string][] = [
+    ["Note", "Both include the daily standing charge. Readings arrive a day or two late."],
+  ];
+  if (m.skipped_slots > 0) notes.push(["Gaps", `${m.skipped_slots} half hours had no rate and are left out`]);
+  if (sv.stale) notes.push(["Stale", escapeHtml(`Last read failed: ${sv.stale}`)]);
   const to = sv.through ? dateFmt.format(Date.parse(sv.through) - 1000) : "now";
   const title = `${name} vs Flexible Octopus, ${dateFmt.format(sinceMs)}${yearSuffix} – ${to}`;
 
-  return savingsRow(label, signedPounds(m.saved_p), cls, tipHtml(escapeHtml(title), rows));
+  const tip = tipHtml(escapeHtml(title), monthRows(m, name)) + monthChart(sv.months) + tipRows(notes);
+  return savingsRow(label, signedPounds(m.saved_p), cls, tip);
+}
+
+/** Whole pounds with a sign, for labels on the month chart. */
+const roundPounds = (pence: number) => `${pence < 0 ? "−" : ""}£${Math.round(Math.abs(pence) / 100)}`;
+
+/**
+ * Saved (up, spruce) or lost (down, rust) in each month, from one zero line.
+ * The tip takes no pointer, so the best and worst months carry their values.
+ */
+function monthChart(all: SavingsMonth[]): string {
+  const months = all.slice(-12);
+  if (!months.length) return "";
+  const BAND = 24, COL = 14, PLOT = 56, LABEL = 12, MONTH = 16, R = 4;
+  const vals = months.map((mo) => mo.saved_p);
+  const up = Math.max(0, ...vals);
+  const down = Math.max(0, ...vals.map((v) => -v));
+  const top = up > 0 ? LABEL : 2;
+  const y0 = top + (PLOT * up) / (up + down || 1);
+  const bottom = top + PLOT + (down > 0 ? LABEL : 2);
+  const W = months.length * BAND;
+  const H = bottom + MONTH;
+  const best = up > 0 ? vals.indexOf(up) : -1;
+  const worst = down > 0 ? vals.indexOf(-down) : -1;
+
+  const cols = months
+    .map((mo, i) => {
+      const v = mo.saved_p;
+      const h = (PLOT * Math.abs(v)) / (up + down || 1);
+      const x = i * BAND + (BAND - COL) / 2;
+      const cx = i * BAND + BAND / 2;
+      const r = Math.min(R, h, COL / 2);
+      // Square at the zero line, rounded at the far end.
+      const tip = v >= 0 ? y0 - h : y0 + h;
+      const s = v >= 0 ? 1 : -1;
+      const path = h < 0.5 ? "" : `<path class="${v >= 0 ? "col-pos" : "col-neg"}" d="M${x},${y0} V${tip + s * r} Q${x},${tip} ${x + r},${tip} H${x + COL - r} Q${x + COL},${tip} ${x + COL},${tip + s * r} V${y0} Z"/>`;
+      const label =
+        i === best ? `<text class="val" x="${cx}" y="${tip - 3}" text-anchor="middle">${roundPounds(v)}</text>`
+        : i === worst ? `<text class="val" x="${cx}" y="${tip + 10}" text-anchor="middle">${roundPounds(v)}</text>`
+        : "";
+      const month = `<text x="${cx}" y="${H - 2}" text-anchor="middle">${monthName(mo.month)}</text>`;
+      return path + label + month;
+    })
+    .join("");
+  const zero = `<line class="zero" x1="0" x2="${W}" y1="${y0}" y2="${y0}"/>`;
+  const aria = months.map((mo) => `${monthName(mo.month)} ${mo.saved_p < 0 ? "lost" : "saved"} ${pounds(mo.saved_p)}`).join(", ");
+  const caption = all.length > 12 ? "Last 12 months" : "By month";
+  return `<div class="tip-key">${caption}</div>
+    <svg class="tip-chart" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${escapeHtml(aria)}">${zero}${cols}</svg>`;
 }
 
 const ymFmt = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit" });

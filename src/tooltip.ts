@@ -9,10 +9,14 @@ const GAP = 4;
 
 /** Builds a tip: a title, then short "key: text" rows. Pass already-escaped HTML. */
 export function tipHtml(title: string, rows: [string, string][]): string {
-  const body = rows
+  return `<div class="tip-title">${title}</div>${tipRows(rows)}`;
+}
+
+/** Just the "key: text" rows, to go after other content in a tip. */
+export function tipRows(rows: [string, string][]): string {
+  return rows
     .map(([k, v]) => `<div class="tip-row"><span class="tip-key">${k}</span><span>${v}</span></div>`)
     .join("");
-  return `<div class="tip-title">${title}</div>${body}`;
 }
 
 export function initTooltips(): void {

@@ -10,7 +10,7 @@ A small desktop widget (Tauri v2) made of independent sections: live Claude Code
 - Reads the OAuth token Claude Code stores in `~/.claude/.credentials.json` (login with `claude` first).
 - Polls the same endpoint that powers Claude Code's `/usage` (`GET https://api.anthropic.com/api/oauth/usage`) every 5 minutes, with exponential backoff on rate limits (the endpoint is undocumented and strict about polling).
 - Asks that endpoint with `?cedar_ember=1` and the Claude Code CLI user agent; without both, it leaves out the free limit resets. The plan badge (for example `max 5x`) comes from the account profile, because the plan stored in the credentials file can be out of date after an upgrade.
-- Also shows today's (and, once published, tomorrow's) Octopus Agile half-hourly prices for region C (London; `REGION` in `octopus_agile.rs`) from the public Octopus API (no key): the current price, each day's lowest and highest half hour, below-average windows, and a "Paid to use" label with an edged section when the price is negative. With your own Octopus API key it also shows what your tariff has saved against Flexible Octopus since you left it (see below).
+- Also shows today's (and, once published, tomorrow's) Octopus Agile half-hourly prices for region C (London; `REGION` in `octopus_agile.rs`) from the public Octopus API (no key): the current price (in the colour of its own column in the chart), each day's lowest and highest half hour, and a "Paid to use" label with an edged section when the price is negative. With your own Octopus API key it also shows what your tariff has saved against Flexible Octopus since you left it (see below).
 - Hover over a row in the Claude box to see what it counts (which models and which apps), when it resets, and what happens at the limit.
 - The Claude box's **Extra Spending** row shows this month's usage credit spend, also while credits are off, and opens claude.ai's usage settings (see below).
 - Every block is its own section with a title row. **Click the title to collapse** the box to just its title (click again to expand), and **drag the title up or down to reorder** the boxes. Order and collapsed state are saved in `settings.json` and restored on launch.
@@ -22,7 +22,7 @@ The last line of the Agile box says how much your tariff has saved against Flexi
 Octopus, the standard variable tariff, over every meter reading since you left
 Flexible. A negative amount means Flexible would have been cheaper. One month says
 little, because Agile tends to win in summer and lose in winter, so the line shows the
-whole span. Hover over it for the kWh, both costs and the result of each month.
+whole span. Hover over it for the kWh, both costs and a chart of each month's result.
 
 - It prices your own half-hourly meter readings both ways: at the rates of the tariff
   you were on in each half hour, and at the Flexible rates in force then (Flexible

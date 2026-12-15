@@ -32,7 +32,6 @@ body {
 .agile-until,
 .agile-chart-label span,
 .agile-extremes,
-.agile-window,
 .breakdown-chip b {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -554,6 +553,16 @@ button:focus-visible {
   line-height: 1.15;
 }
 
+/* The price takes the colour of its own column in the chart below. */
+.agile-price.low,
+.agile-price.neg {
+  color: var(--data-spruce);
+}
+
+.agile-price.high {
+  color: var(--edge);
+}
+
 .agile-price small {
   font-size: 12px;
   font-weight: 400;
@@ -635,34 +644,6 @@ button:focus-visible {
   vector-effect: non-scaling-stroke;
 }
 
-.agile-windows {
-  margin-top: var(--space-2);
-}
-
-.agile-sub {
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin-bottom: var(--space-1);
-}
-
-.agile-window {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  padding: 1px 0;
-}
-
-.agile-window-price {
-  color: var(--muted);
-}
-
-.agile-window.cheapest .agile-window-price {
-  color: var(--ink);
-}
-
 /* Savings against Flexible Octopus: the last line of the box. */
 .agile-savings {
   display: flex;
@@ -690,13 +671,11 @@ button:focus-visible {
   white-space: nowrap;
 }
 
-.agile-savings-value.saved-pos,
-.tip-row .saved-pos {
+.agile-savings-value.saved-pos {
   color: var(--data-spruce);
 }
 
-.agile-savings-value.saved-neg,
-.tip-row .saved-neg {
+.agile-savings-value.saved-neg {
   color: var(--data-rust);
 }
 
@@ -706,11 +685,34 @@ button:focus-visible {
   font-weight: 400;
 }
 
-.agile-window em {
-  font-style: normal;
+/* Saved or lost per month, in the savings tooltip: columns from one zero line. */
+.tip-chart {
+  display: block;
+  margin: var(--space-1) 0 2px;
+}
+
+.tip-chart .col-pos {
+  fill: var(--data-spruce);
+}
+
+.tip-chart .col-neg {
+  fill: var(--data-rust);
+}
+
+.tip-chart .zero {
+  stroke: var(--rule);
+  stroke-width: 1;
+}
+
+.tip-chart text {
   font-family: var(--font-sans);
-  font-weight: 500;
-  margin-left: var(--space-1);
+  font-size: 10px;
+  fill: var(--muted);
+}
+
+.tip-chart text.val {
+  font-family: var(--font-mono);
+  fill: var(--ink);
 }
 
 /* Negative price: the whole section is edged in the "cheap" data colour and
