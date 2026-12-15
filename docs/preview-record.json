@@ -1,12 +1,12 @@
 {
   "_edit": "DERIVED — written by auto-generate-preview-image capture. Never edit; the next capture rewrites it.",
-  "commit": "bb54e780c06a6897f474b2683037be6531247c49",
-  "capturedAt": "2026-12-14T19:48:04.392Z",
+  "commit": "f64ff149094b5323e409ddf1bf27ca727216302a",
+  "capturedAt": "2026-12-15T14:47:34.265Z",
   "url": "http://localhost:1430/docs/preview/preview.html",
   "tool": "0.1.0",
   "image": {
     "file": "docs/preview.webp",
-    "sha256": "6d5e948a32c894d67d7a98c3767ff5a7f98b2d004d39ad7837e0a63fa32e6f91",
-    "bytes": 60208
+    "sha256": "be0f3be8ce14e2ec11d94930a93f1dcf433e3f122eedcbf6e142165f9a589e30",
+    "bytes": 60222
   }
 }
