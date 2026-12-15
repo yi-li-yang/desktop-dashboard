@@ -1,7 +1,9 @@
+use super::octopus_account::{self, Fetcher};
+use super::uk_time::iso_utc;
 use super::{ProviderError, StatProvider};
 use serde_json::{json, Value};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const API: &str = "https://api.octopus.energy/v1";
 // Agile region (distribution area) letter: C = London.
@@ -10,6 +12,8 @@ const REGION: &str = "C";
 pub struct OctopusAgileProvider {
     client: reqwest::Client,
     product: Mutex<Option<String>>,
+    /// Last good savings result and when it was read.
+    savings: Mutex<Option<(Instant, Value)>>,
 }
 
 impl OctopusAgileProvider {
@@ -20,6 +24,7 @@ impl OctopusAgileProvider {
                 .build()
                 .unwrap_or_default(),
             product: Mutex::new(None),
+            savings: Mutex::new(None),
         }
     }
 
@@ -106,28 +111,6 @@ pub fn normalize(raw: &Value, product: &str) -> Value {
     })
 }
 
-/// Formats unix seconds as `YYYY-MM-DDTHH:MM:SSZ` (UTC).
-fn iso_utc(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    // Days since 1970-01-01 -> civil date (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
-}
-
 #[async_trait::async_trait]
 impl StatProvider for OctopusAgileProvider {
     fn id(&self) -> &'static str {
@@ -148,8 +131,8 @@ impl StatProvider for OctopusAgileProvider {
         let url = format!(
             "{API}/products/{product}/electricity-tariffs/E-1R-{product}-{REGION}/standard-unit-rates/\
              ?period_from={}&period_to={}&page_size=200",
-            iso_utc(now.saturating_sub(24 * 3600)),
-            iso_utc(now + 48 * 3600),
+            iso_utc(now.saturating_sub(24 * 3600) as i64),
+            iso_utc((now + 48 * 3600) as i64),
         );
         let raw = match self.get_json(&url).await {
             Ok(v) => v,
@@ -161,7 +144,44 @@ impl StatProvider for OctopusAgileProvider {
                 return Err(e);
             }
         };
-        Ok(normalize(&raw, &product))
+        let mut out = normalize(&raw, &product);
+        out["savings"] = self.savings(now as i64).await;
+        Ok(out)
+    }
+}
+
+impl OctopusAgileProvider {
+    /// Savings against Flexible Octopus. Never fails the price fetch: without a
+    /// key, or when the account can't be read, it says so in its own status.
+    async fn savings(&self, now: i64) -> Value {
+        let cfg = match octopus_account::load_config() {
+            Ok(Some(cfg)) => cfg,
+            Ok(None) => return json!({ "status": "no_key" }),
+            Err(message) => return json!({ "status": "error", "message": message }),
+        };
+        let cached = self.savings.lock().ok().and_then(|g| g.clone());
+        if let Some((at, value)) = &cached {
+            if at.elapsed() < octopus_account::REFRESH {
+                return value.clone();
+            }
+        }
+        let fetcher = Fetcher { client: &self.client, cfg: &cfg };
+        match fetcher.savings(now).await {
+            Ok(value) => {
+                if let Ok(mut g) = self.savings.lock() {
+                    *g = Some((Instant::now(), value.clone()));
+                }
+                value
+            }
+            Err(e) => match cached {
+                // Keep showing the last good totals; the next poll tries again.
+                Some((_, mut value)) => {
+                    value["stale"] = json!(e.message());
+                    value
+                }
+                None => json!({ "status": "error", "message": e.message() }),
+            },
+        }
     }
 }
 
@@ -203,13 +223,5 @@ mod tests {
         ]});
         assert_eq!(pick_agile_product(&raw).as_deref(), Some("AGILE-24-10-01"));
         assert_eq!(pick_agile_product(&json!({ "results": [] })), None);
-    }
-
-    #[test]
-    fn formats_iso_utc() {
-        assert_eq!(iso_utc(0), "1970-01-01T00:00:00Z");
-        assert_eq!(iso_utc(1_782_605_400), "2026-06-28T00:10:00Z");
-        // Leap day.
-        assert_eq!(iso_utc(1_709_210_096), "2024-02-29T12:34:56Z");
     }
 }
