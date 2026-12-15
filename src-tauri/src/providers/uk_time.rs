@@ -95,22 +95,6 @@ pub fn london_date(utc: i64) -> (i64, i64, i64) {
     civil_from_days((utc + london_offset(utc)).div_euclid(86_400))
 }
 
-/// The instant London's month `y-m` begins. The 1st of a month is never a
-/// clock-change day, and April to October start in summer time.
-pub fn london_month_start(y: i64, m: i64) -> i64 {
-    let summer = (4..=10).contains(&m);
-    days_from_civil(y, m, 1) * 86_400 - if summer { 3600 } else { 0 }
-}
-
-/// The month before `y-m`.
-pub fn prev_month(y: i64, m: i64) -> (i64, i64) {
-    if m == 1 {
-        (y - 1, 12)
-    } else {
-        (y, m - 1)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,13 +136,9 @@ mod tests {
     }
 
     #[test]
-    fn london_dates_and_month_starts() {
+    fn london_dates() {
         // 23:30 UTC on 30 June is already 1 July in London.
         assert_eq!(london_date(parse_iso("2026-06-30T23:30:00Z").unwrap()), (2026, 7, 1));
         assert_eq!(london_date(parse_iso("2026-12-31T23:30:00Z").unwrap()), (2026, 12, 31));
-        assert_eq!(london_month_start(2026, 7), parse_iso("2026-06-30T23:00:00Z").unwrap());
-        assert_eq!(london_month_start(2026, 12), parse_iso("2026-12-01T00:00:00Z").unwrap());
-        assert_eq!(london_month_start(2026, 4), parse_iso("2026-03-31T23:00:00Z").unwrap());
-        assert_eq!(prev_month(2026, 1), (2025, 12));
     }
 }
