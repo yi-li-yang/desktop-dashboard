@@ -102,13 +102,16 @@ function octopusAgile(now: number): AgileData {
   return { region: "C", product: "AGILE-DEMO", slots, savings: agileSavings(now, start) };
 }
 
-/** An invented household: about 9 kWh a day, cheaper on Agile than on Flexible. */
-function demoMonth(month: string, days: number): SavingsMonth {
+/** Invented Agile unit prices by month (p/kWh, use-weighted): cheap in summer, dear in winter. */
+const DEMO_AGILE_P = [31, 28, 23, 19, 16, 15, 15, 16, 19, 23, 28, 31];
+
+/** An invented household: about 9 kWh a day, on Agile against a flat 24.5p Flexible. */
+function demoMonth(month: string, days: number, agileP: number): SavingsMonth {
   const kwh = Math.round(days * 9.4 * 10) / 10;
   const r = (x: number) => Math.round(x * 100) / 100;
   const standing_actual_p = r(days * 37.65);
   const standing_flexible_p = r(days * 41.39);
-  const actual_p = r(kwh * 17.2 + standing_actual_p);
+  const actual_p = r(kwh * agileP + standing_actual_p);
   const flexible_p = r(kwh * 24.5 + standing_flexible_p);
   return {
     month, days, kwh, actual_p, flexible_p, standing_actual_p, standing_flexible_p,
@@ -116,18 +119,39 @@ function demoMonth(month: string, days: number): SavingsMonth {
   };
 }
 
+/** On Agile since 5 April of the current year (or last year, early in the year). */
 function agileSavings(now: number, todayStart: number): AgileSavings {
   const [y, m, d] = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(now).split("-").map(Number);
-  const ym = (yy: number, mm: number) => `${yy}-${String(mm).padStart(2, "0")}`;
-  const [py, pm] = m === 1 ? [y - 1, 12] : [y, m - 1];
-  const days = Math.max(0, d - 2); // readings run two days behind
+  const startYear = m >= 5 ? y : y - 1;
+  const months: SavingsMonth[] = [];
+  for (let yy = startYear, mm = 4; yy < y || (yy === y && mm <= m); mm === 12 ? (yy++, (mm = 1)) : mm++) {
+    const inMonth = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+    const days =
+      yy === y && mm === m ? Math.max(0, d - 2) // readings run two days behind
+      : yy === startYear && mm === 4 ? inMonth - 4
+      : inMonth;
+    if (days > 0) months.push(demoMonth(`${yy}-${String(mm).padStart(2, "0")}`, days, DEMO_AGILE_P[mm - 1]));
+  }
+  const sum = (k: keyof SavingsMonth) => Math.round(months.reduce((s, x) => s + (x[k] as number), 0) * 100) / 100;
+  const total: SavingsMonth = {
+    month: "all",
+    days: sum("days"),
+    kwh: sum("kwh"),
+    actual_p: sum("actual_p"),
+    flexible_p: sum("flexible_p"),
+    standing_actual_p: sum("standing_actual_p"),
+    standing_flexible_p: sum("standing_flexible_p"),
+    saved_p: sum("saved_p"),
+    skipped_slots: 0,
+  };
   return {
     status: "ok",
     tariff: "AGILE-DEMO",
     flexible: "VAR-DEMO",
+    since: iso(Date.UTC(startYear, 3, 4, 23)), // 00:00 on 5 April in London
     through: iso(todayStart - DAY),
-    this_month: demoMonth(ym(y, m), days),
-    last_month: demoMonth(ym(py, pm), new Date(Date.UTC(py, pm, 0)).getUTCDate()),
+    total,
+    months,
   };
 }
 

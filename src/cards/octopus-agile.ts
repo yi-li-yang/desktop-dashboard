@@ -7,9 +7,9 @@ export interface AgileSlot {
   p: number; // p/kWh inc VAT
 }
 
-/** One London month of your meter readings, priced both ways. Pence inc VAT. */
+/** Meter readings priced both ways, for one London month or all of them. Pence inc VAT. */
 export interface SavingsMonth {
-  month: string; // YYYY-MM
+  month: string; // YYYY-MM, or "all" for the total
   days: number;
   kwh: number;
   actual_p: number;
@@ -28,9 +28,13 @@ export interface AgileSavings {
   stale?: string;
   tariff?: string | null;
   flexible?: string;
+  /** First and last priced reading. */
+  since?: string | null;
   through?: string | null;
-  this_month?: SavingsMonth;
-  last_month?: SavingsMonth;
+  /** Every reading since you left Flexible. */
+  total?: SavingsMonth;
+  /** The same per month, oldest first. */
+  months?: SavingsMonth[];
 }
 
 export interface AgileData {
@@ -290,7 +294,7 @@ function savingsLine(sv: AgileSavings | undefined): string {
   if (sv.status === "no_key") {
     return savingsRow("Saved vs Flexible", "add API key", "muted", tipHtml("Savings vs Flexible Octopus", [["How", escapeHtml(KEY_HELP)]]));
   }
-  if (sv.status !== "ok" || !sv.this_month || !sv.last_month) {
+  if (sv.status !== "ok" || !sv.total || !sv.months) {
     return savingsRow(
       "Saved vs Flexible",
       "unavailable",
@@ -299,32 +303,41 @@ function savingsLine(sv: AgileSavings | undefined): string {
     );
   }
 
-  // Early in a month there may be no readings yet: show last month instead.
-  const useThis = sv.this_month.days > 0;
-  const m = useThis ? sv.this_month : sv.last_month;
-  if (m.days === 0) {
-    return savingsRow("Saved vs Flexible", "no readings yet", "muted", tipHtml("Savings vs Flexible Octopus", [["Note", "No meter readings for this month or last month yet."]]));
+  const m = sv.total;
+  if (m.days === 0 || !sv.since) {
+    return savingsRow("Saved vs Flexible", "no readings yet", "muted", tipHtml("Savings vs Flexible Octopus", [["Note", "No meter readings since you left Flexible yet."]]));
   }
 
+  // A single month says little (Agile tends to win in summer and lose in
+  // winter), so the row shows everything since you left Flexible.
   const name = tariffName(sv.tariff);
-  const through = sv.through ? dateFmt.format(Date.parse(sv.through) - 1000) : null;
-  const label = useThis
-    ? `Saved vs Flexible${through ? `, to ${through}` : ""}`
-    : `Saved vs Flexible in ${monthName(m.month)}`;
+  const sinceMs = Date.parse(sv.since);
+  const thisYear = londonYm(Date.now()).slice(0, 4);
+  const sinceYm = londonYm(sinceMs);
+  // The year only when it is not this one.
+  const yearSuffix = sinceYm.slice(0, 4) === thisYear ? "" : ` ${sinceYm.slice(0, 4)}`;
+  const label = `Saved vs Flexible since ${monthName(sinceYm)}${yearSuffix}`;
   const cls = m.saved_p < 0 ? "saved-neg" : "saved-pos";
 
   const rows = monthRows(m, name);
-  rows.push(["Note", "Both include the daily standing charge. Readings arrive a day or two late."]);
-  if (useThis && sv.last_month.days > 0) {
-    rows.push([monthName(sv.last_month.month), `${sv.last_month.saved_p < 0 ? "cost" : "saved"} ${pounds(sv.last_month.saved_p)}`]);
+  // Newest months last; keep the tooltip to about a year.
+  for (const mo of sv.months.slice(-13)) {
+    const yr = mo.month.slice(0, 4);
+    const moLabel = monthName(mo.month) + (yr === thisYear ? "" : ` ’${yr.slice(2)}`);
+    rows.push([moLabel, `<span class="${mo.saved_p < 0 ? "saved-neg" : "saved-pos"}">${signedPounds(mo.saved_p)}</span>`]);
   }
+  rows.push(["Note", "Both include the daily standing charge. Readings arrive a day or two late."]);
   if (m.skipped_slots > 0) rows.push(["Gaps", `${m.skipped_slots} half hours had no rate and are left out`]);
   if (sv.stale) rows.push(["Stale", escapeHtml(`Last read failed: ${sv.stale}`)]);
-  const span = useThis ? (through ? `1–${through}` : "this month") : monthName(m.month);
-  const title = `${name} vs Flexible Octopus, ${span}`;
+  const to = sv.through ? dateFmt.format(Date.parse(sv.through) - 1000) : "now";
+  const title = `${name} vs Flexible Octopus, ${dateFmt.format(sinceMs)}${yearSuffix} – ${to}`;
 
   return savingsRow(label, signedPounds(m.saved_p), cls, tipHtml(escapeHtml(title), rows));
 }
+
+const ymFmt = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit" });
+/** London "YYYY-MM" at an instant. */
+const londonYm = (ms: number) => ymFmt.format(ms).slice(0, 7);
 
 const cache = new WeakMap<HTMLElement, AgileData>();
 const shown = new WeakMap<HTMLElement, string>();

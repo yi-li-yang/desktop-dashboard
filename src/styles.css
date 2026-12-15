@@ -690,11 +690,13 @@ button:focus-visible {
   white-space: nowrap;
 }
 
-.agile-savings-value.saved-pos {
+.agile-savings-value.saved-pos,
+.tip-row .saved-pos {
   color: var(--data-spruce);
 }
 
-.agile-savings-value.saved-neg {
+.agile-savings-value.saved-neg,
+.tip-row .saved-neg {
   color: var(--data-rust);
 }
 

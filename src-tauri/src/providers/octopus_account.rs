@@ -1,13 +1,16 @@
-// What this month's electricity cost on the tariff you are on, against what
+// What your electricity has cost on the tariffs you have been on, against what
 // the same half-hourly use would have cost on Flexible Octopus (the standard
-// variable tariff). Reads the account with the user's own API key, kept in
-// `octopus.json` next to settings.json and never in the repo. Read only.
+// variable tariff), over every meter reading the account has, and per month.
+// One month says little: Agile tends to win in summer and lose in winter.
+// Reads the account with the user's own API key, kept in `octopus.json` next
+// to settings.json and never in the repo. Read only.
 //
 // Both sides count unit rates and daily standing charges, inc VAT, for the
-// London days that have meter readings. Readings arrive a day or two late,
-// so the totals run "through" the last reading.
+// London days that have meter readings. Time spent on Flexible itself is left
+// out. Readings arrive a day or two late, so the totals run "through" the last
+// reading.
 
-use super::uk_time::{iso_utc, london_date, london_month_start, parse_iso, prev_month};
+use super::uk_time::{iso_utc, london_date, parse_iso};
 use super::ProviderError;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -17,7 +20,8 @@ use std::time::Duration;
 
 const API: &str = "https://api.octopus.energy/v1";
 const FLEXIBLE_NAME: &str = "Flexible Octopus";
-const MAX_PAGES: usize = 20;
+/// Agile has 17,520 half-hourly rates a year, 1,500 to a page: room for about five years.
+const MAX_PAGES: usize = 60;
 
 /// How long a good result is kept before the account is read again.
 pub const REFRESH: Duration = Duration::from_secs(6 * 3600);
@@ -43,6 +47,13 @@ pub fn load_config() -> Result<Option<Config>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("Can't read octopus.json: {e}")),
     };
+    parse_config(&text)
+}
+
+fn parse_config(text: &str) -> Result<Option<Config>, String> {
+    // A pasted key or account number often brings a line break inside the quotes,
+    // which JSON does not allow. Neither value can hold one, so drop them first.
+    let text: String = text.chars().filter(|c| !matches!(c, '\r' | '\n' | '\t')).collect();
     let mut cfg: Config =
         serde_json::from_str(&text).map_err(|e| format!("octopus.json is not valid: {e}"))?;
     cfg.api_key = cfg.api_key.trim().to_string();
@@ -138,45 +149,56 @@ fn sort_rates(rates: &mut [Rate]) {
     rates.sort_by_key(|r| r.from);
 }
 
-/// Totals for this London month and the one before, as of `now`.
+impl Month {
+    fn add(&mut self, r: &Reading, actual: f64, flex: f64, tariff: &str) {
+        self.kwh += r.kwh;
+        self.actual_unit += r.kwh * actual;
+        self.flexible_unit += r.kwh * flex;
+        self.days
+            .entry(london_date(r.start))
+            .or_insert_with(|| (r.start, tariff.to_string()));
+    }
+}
+
+/// Totals over every reading before `now`, and the same per London month.
+/// Half hours spent on `flexible_tariff` itself are left out: there is
+/// nothing to compare there.
 pub fn compute(
     readings: &[Reading],
     agreements: &[Agreement],
     tariffs: &HashMap<String, TariffRates>,
     flexible: &TariffRates,
+    flexible_tariff: &str,
     now: i64,
 ) -> Value {
-    let (y, m, _) = london_date(now);
-    let (py, pm) = prev_month(y, m);
-    let this_start = london_month_start(y, m);
-    let last_start = london_month_start(py, pm);
-
-    let mut this = Month::default();
-    let mut last = Month::default();
+    let mut total = Month::default();
+    let mut months: BTreeMap<(i64, i64), Month> = BTreeMap::new();
+    let mut since: Option<i64> = None;
     let mut through: Option<i64> = None;
 
     for r in readings {
-        if r.start < last_start || r.start >= now {
+        if r.start >= now {
             continue;
         }
-        let month = if r.start >= this_start { &mut this } else { &mut last };
         let Some(agreement) = agreements.iter().find(|a| covers(a.from, a.to, r.start)) else {
-            month.skipped += 1;
+            total.skipped += 1;
             continue;
         };
+        if agreement.tariff == flexible_tariff {
+            continue;
+        }
+        let (y, m, _) = london_date(r.start);
+        let month = months.entry((y, m)).or_default();
         let actual = tariffs.get(&agreement.tariff).and_then(|t| rate_at(&t.unit, r.start));
         let flex = rate_at(&flexible.unit, r.start);
         let (Some(actual), Some(flex)) = (actual, flex) else {
             month.skipped += 1;
+            total.skipped += 1;
             continue;
         };
-        month.kwh += r.kwh;
-        month.actual_unit += r.kwh * actual;
-        month.flexible_unit += r.kwh * flex;
-        month
-            .days
-            .entry(london_date(r.start))
-            .or_insert_with(|| (r.start, agreement.tariff.clone()));
+        month.add(r, actual, flex, &agreement.tariff);
+        total.add(r, actual, flex, &agreement.tariff);
+        since = Some(since.map_or(r.start, |s: i64| s.min(r.start)));
         through = Some(through.map_or(r.start + 1800, |t: i64| t.max(r.start + 1800)));
     }
 
@@ -185,12 +207,19 @@ pub fn compute(
         .find(|a| covers(a.from, a.to, now))
         .map(|a| product_of(&a.tariff).to_string());
 
+    let months: Vec<Value> = months
+        .iter()
+        .filter(|(_, m)| !m.days.is_empty())
+        .map(|((y, m), month)| month.to_json(format!("{y:04}-{m:02}"), tariffs, flexible))
+        .collect();
+
     json!({
         "status": "ok",
         "tariff": current,
+        "since": since.map(iso_utc),
         "through": through.map(iso_utc),
-        "this_month": this.to_json(format!("{y:04}-{m:02}"), tariffs, flexible),
-        "last_month": last.to_json(format!("{py:04}-{pm:02}"), tariffs, flexible),
+        "total": total.to_json("all".into(), tariffs, flexible),
+        "months": months,
     })
 }
 
@@ -367,30 +396,13 @@ impl Fetcher<'_> {
         let point = pick_meter_point(&account)
             .ok_or_else(|| ProviderError::Other("No electricity meter on the account".into()))?;
 
-        let (y, m, _) = london_date(now);
-        let (py, pm) = prev_month(y, m);
-        let from = london_month_start(py, pm);
-        let range = format!("period_from={}&period_to={}", iso_utc(from), iso_utc(now));
-
-        // An account can list old meters too; use the newest one that has readings.
-        let mut readings = Vec::new();
-        for serial in point.serials.iter().rev() {
-            let url = format!(
-                "{API}/electricity-meter-points/{}/meters/{serial}/consumption/?{range}&page_size=25000&order_by=period",
-                point.mpan
-            );
-            readings = parse_readings(&self.get_all(&url, true).await?);
-            if !readings.is_empty() {
-                break;
-            }
-        }
-
-        let mut tariffs = HashMap::new();
-        for a in point.agreements.iter().filter(|a| a.from < now && a.to.map_or(true, |t| t > from)) {
-            if !tariffs.contains_key(&a.tariff) {
-                tariffs.insert(a.tariff.clone(), self.tariff_rates(&a.tariff, from, now).await?);
-            }
-        }
+        // Everything since the first agreement on this meter.
+        let from = point
+            .agreements
+            .iter()
+            .map(|a| a.from)
+            .min()
+            .ok_or_else(|| ProviderError::Other("No tariff on the account".into()))?;
 
         let current = point
             .agreements
@@ -405,11 +417,42 @@ impl Fetcher<'_> {
             .await?;
         let flex_product = pick_flexible_product(&products)
             .ok_or_else(|| ProviderError::Other("Flexible Octopus not found".into()))?;
-        let flexible = self
-            .tariff_rates(&format!("E-1R-{flex_product}-{region}"), from, now)
-            .await?;
+        let flex_tariff = format!("E-1R-{flex_product}-{region}");
+        let flexible = self.tariff_rates(&flex_tariff, from, now).await?;
 
-        let mut out = compute(&readings, &point.agreements, &tariffs, &flexible, now);
+        let range = format!("period_from={}&period_to={}", iso_utc(from), iso_utc(now));
+        // An account can list old meters too; use the newest one that has readings.
+        let mut readings = Vec::new();
+        for serial in point.serials.iter().rev() {
+            let url = format!(
+                "{API}/electricity-meter-points/{}/meters/{serial}/consumption/?{range}&page_size=25000&order_by=period",
+                point.mpan
+            );
+            readings = parse_readings(&self.get_all(&url, true).await?);
+            if !readings.is_empty() {
+                break;
+            }
+        }
+
+        // Rates of every other tariff you have been on. Time-of-use tariffs with
+        // two or more rates a day can't be priced from these lists, so their half
+        // hours are counted as gaps instead of failing the whole comparison.
+        // A renewed tariff can have several agreements: fetch its whole span once.
+        let mut spans: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+        for a in point.agreements.iter().filter(|a| a.from < now) {
+            if a.tariff == flex_tariff || !a.tariff.starts_with("E-1R-") {
+                continue;
+            }
+            let to = a.to.map_or(now, |t| t.min(now));
+            let span = spans.entry(&a.tariff).or_insert((a.from, to));
+            *span = (span.0.min(a.from), span.1.max(to));
+        }
+        let mut tariffs = HashMap::new();
+        for (tariff, (start, end)) in spans {
+            tariffs.insert(tariff.to_string(), self.tariff_rates(tariff, start, end).await?);
+        }
+
+        let mut out = compute(&readings, &point.agreements, &tariffs, &flexible, &flex_tariff, now);
         out["flexible"] = json!(flex_product);
         Ok(out)
     }
@@ -421,6 +464,17 @@ mod tests {
 
     fn t(s: &str) -> i64 {
         parse_iso(s).unwrap()
+    }
+
+    #[test]
+    fn config_tolerates_pasted_line_breaks() {
+        let cfg = parse_config("{ \"api_key\": \"sk_test_abc\t\", \"account\": \"A-1234ABCD\r\n\r\n\" }\r\n")
+            .unwrap()
+            .unwrap();
+        assert_eq!(cfg.api_key, "sk_test_abc");
+        assert_eq!(cfg.account, "A-1234ABCD");
+        assert!(parse_config("{ \"api_key\": \"\", \"account\": \"\" }").unwrap().is_none());
+        assert!(parse_config("not json").is_err());
     }
 
     fn flat(p: f64, from: &str) -> Vec<Rate> {
@@ -448,10 +502,15 @@ mod tests {
         assert_eq!(region_of("E-1R-AGILE-24-10-01-C"), Some("C"));
     }
 
+    const FLEX: &str = "E-1R-VAR-22-11-01-C";
+
     #[test]
-    fn compares_this_and_last_month_with_standing_charges() {
+    fn totals_every_month_with_standing_charges_and_leaves_out_flexible_time() {
         let agile = "E-1R-AGILE-24-10-01-C".to_string();
-        let agreements = vec![Agreement { tariff: agile.clone(), from: t("2024-01-01T00:00:00Z"), to: None }];
+        let agreements = vec![
+            Agreement { tariff: FLEX.into(), from: t("2026-10-01T00:00:00Z"), to: Some(t("2026-11-01T00:00:00Z")) },
+            Agreement { tariff: agile.clone(), from: t("2026-11-01T00:00:00Z"), to: None },
+        ];
         let mut tariffs = HashMap::new();
         tariffs.insert(
             agile,
@@ -469,28 +528,31 @@ mod tests {
             standing: flat(50.0, "2026-01-01T00:00:00Z"),
         };
         let readings = vec![
-            Reading { start: t("2026-11-30T03:00:00Z"), kwh: 2.0 }, // last month
+            Reading { start: t("2026-10-15T00:00:00Z"), kwh: 9.0 }, // on Flexible: left out
+            Reading { start: t("2026-11-30T03:00:00Z"), kwh: 2.0 },
             Reading { start: t("2026-12-01T03:00:00Z"), kwh: 1.0 },
             Reading { start: t("2026-12-01T03:30:00Z"), kwh: 1.0 },
             Reading { start: t("2026-12-02T18:00:00Z"), kwh: 1.0 },
-            Reading { start: t("2026-10-15T00:00:00Z"), kwh: 9.0 }, // too old
+            Reading { start: t("2026-12-14T13:00:00Z"), kwh: 5.0 }, // after now
         ];
-        let out = compute(&readings, &agreements, &tariffs, &flexible, t("2026-12-14T12:00:00Z"));
+        let out = compute(&readings, &agreements, &tariffs, &flexible, FLEX, t("2026-12-14T12:00:00Z"));
 
-        let this = &out["this_month"];
-        assert_eq!(this["month"], "2026-12");
-        assert_eq!(this["days"], 2);
-        assert_eq!(this["kwh"], 3.0);
-        // Actual: 3 kWh x 20p + 2 days x 40p; Flexible: 3 x 25p + 2 x 50p.
-        assert_eq!(this["actual_p"], 140.0);
-        assert_eq!(this["flexible_p"], 175.0);
-        assert_eq!(this["saved_p"], 35.0);
+        let total = &out["total"];
+        assert_eq!(total["days"], 3);
+        assert_eq!(total["kwh"], 5.0);
+        // Actual: 2 x 10p + 3 x 20p + 3 days x 40p; Flexible: 5 x 25p + 3 x 50p.
+        assert_eq!(total["actual_p"], 200.0);
+        assert_eq!(total["flexible_p"], 275.0);
+        assert_eq!(total["saved_p"], 75.0);
 
-        let last = &out["last_month"];
-        assert_eq!(last["month"], "2026-11");
-        assert_eq!(last["actual_p"], 2.0 * 10.0 + 40.0);
-        assert_eq!(last["flexible_p"], 2.0 * 25.0 + 50.0);
+        let months = out["months"].as_array().unwrap();
+        assert_eq!(months.len(), 2);
+        assert_eq!(months[0]["month"], "2026-11");
+        assert_eq!(months[0]["saved_p"], (2.0 * 25.0 + 50.0) - (2.0 * 10.0 + 40.0));
+        assert_eq!(months[1]["month"], "2026-12");
+        assert_eq!(months[1]["saved_p"], 35.0);
 
+        assert_eq!(out["since"], "2026-11-30T03:00:00Z");
         assert_eq!(out["through"], "2026-12-02T18:30:00Z");
         assert_eq!(out["tariff"], "AGILE-24-10-01");
     }
@@ -512,10 +574,11 @@ mod tests {
             Reading { start: t("2026-12-05T17:00:00Z"), kwh: 1.0 },
             Reading { start: t("2026-11-20T17:00:00Z"), kwh: 1.0 }, // before the agreement
         ];
-        let out = compute(&readings, &agreements, &tariffs, &flexible, t("2026-12-14T12:00:00Z"));
-        assert_eq!(out["this_month"]["saved_p"], -35.0);
-        assert_eq!(out["last_month"]["skipped_slots"], 1);
-        assert_eq!(out["last_month"]["days"], 0);
+        let out = compute(&readings, &agreements, &tariffs, &flexible, FLEX, t("2026-12-14T12:00:00Z"));
+        assert_eq!(out["total"]["saved_p"], -35.0);
+        assert_eq!(out["total"]["skipped_slots"], 1);
+        // A month with no priced reading is not listed.
+        assert_eq!(out["months"].as_array().unwrap().len(), 1);
     }
 
     #[test]
