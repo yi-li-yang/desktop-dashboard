@@ -108,6 +108,13 @@ rust from 90%; cheap Agile half hours and money saved against Flexible are spruc
 npm run tauri build
 ```
 
+The widget runs from `src-tauri/target/release/desktop-dashboard.exe`. To put a
+new version in place, run `npm run update` (Windows): it closes the running
+widget, builds, and opens the new exe. Windows will not overwrite an exe that is
+running, so a plain build fails with "Access is denied" while the widget is open.
+Settings, window position and `octopus.json` stay in
+`%APPDATA%\com.yili.desktop-dashboard`.
+
 ## Adding a new stat card
 
 Each stat is a provider (Rust) + card renderer (TS):
