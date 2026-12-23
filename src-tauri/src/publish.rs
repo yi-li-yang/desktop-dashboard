@@ -1,49 +1,39 @@
-// Writes the Claude usage figures to one file in a GitHub repository, so that
-// a session that cannot reach this machine can still read them. Off unless
-// `publish.json` sits next to `settings.json`:
+// Sends the Claude usage figures to an address that keeps the latest copy, so
+// that a session that cannot reach this machine can still read them. Off
+// unless `publish.json` sits next to `settings.json`:
 //
-//   { "repo": "owner/name", "path": "context/claude-usage.md" }
+//   { "url": "https://example.workers.dev/live/claude-usage.md", "token": "..." }
 //
+// `scripts/setup-publish.ps1` writes that file and never shows the token.
 // Only percentages, reset times and counts leave the machine: no amount of
-// money and no token. Every rewrite is a commit in that repository, so the
-// file is rewritten at most once an hour, and only when a figure changed.
-// It signs in to GitHub the way `git push` does on this machine
-// (`git credential fill`), so it has no key of its own to keep.
+// money, and nothing of the Claude sign-in. The text goes out as one PUT
+// with the token as a bearer token, every 5 minutes while the widget runs;
+// the receiver overwrites its one copy, so nothing piles up anywhere.
 
 use crate::providers::uk_time::{iso_utc, parse_iso};
-use base64::Engine;
 use serde::Deserialize;
-use serde_json::{json, Value};
-use std::io::Write;
+use serde_json::Value;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// The provider whose payload is published.
 pub const SOURCE: &str = "claude-usage";
-const MIN_GAP: Duration = Duration::from_secs(60 * 60);
-const GIT_WAIT: Duration = Duration::from_secs(15);
-const READ_AT: &str = "Read at: ";
-const INTRO: &str = "Rewritten by the desktop dashboard (yi-li-yang/desktop-dashboard) on the PC where it runs: \
-at most once an hour, and only when a figure changed. Do not edit by hand. Times are UTC. \
-When \"Read at\" is more than an hour old, either no figure has changed since or the dashboard \
-was not running, and this file cannot say which. Until its reset time a figure can only have grown.";
+/// A receiver may allow only so many writes a day (Cloudflare's free plan
+/// gives a whole account 1,000 writes to its key-value store), so this stays
+/// well below one a minute: 288 a day.
+const WRITE_EVERY: Duration = Duration::from_secs(5 * 60);
+const TIMEOUT: Duration = Duration::from_secs(20);
+const INTRO: &str = "Sent by the desktop dashboard (yi-li-yang/desktop-dashboard) from the PC where it runs, \
+every 5 minutes. Times are UTC. The figures are as old as \"Read at\".";
 
 #[derive(Debug, Deserialize)]
 struct Config {
-    repo: String,
-    path: String,
+    url: String,
+    token: String,
 }
 
-#[derive(Default)]
-struct State {
-    /// The figures last written to the repository (or found there unchanged).
-    published: Option<String>,
-    last_try: Option<Instant>,
-}
-
-static STATE: Mutex<State> = Mutex::new(State { published: None, last_try: None });
+static LAST_TRY: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn config_path() -> Option<PathBuf> {
     // Matches Tauri's app_config_dir for this app identifier, next to settings.json.
@@ -63,20 +53,17 @@ fn load_config() -> Option<Config> {
 }
 
 fn parse_config(text: &str) -> Result<Config, String> {
-    let cfg: Config =
-        serde_json::from_str(text).map_err(|e| format!("publish.json is not valid: {e}"))?;
-    // Both values go into a URL, so only plain names are accepted.
-    let plain = |s: &str| {
-        !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    };
-    let mut repo = cfg.repo.split('/');
-    let repo_ok = matches!((repo.next(), repo.next(), repo.next()), (Some(o), Some(n), None) if plain(o) && plain(n));
-    let path_ok = cfg.path.split('/').all(|part| plain(part) && part != "." && part != "..");
-    if !repo_ok {
-        return Err("publish.json: repo must look like owner/name".into());
+    // Windows editors and PowerShell often put a byte-order mark first.
+    let mut cfg: Config = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("publish.json is not valid: {e}"))?;
+    cfg.url = cfg.url.trim().to_string();
+    cfg.token = cfg.token.trim().to_string();
+    // The token must never travel in the clear.
+    if !cfg.url.starts_with("https://") || cfg.url.chars().any(char::is_whitespace) {
+        return Err("publish.json: url must be an https address".into());
     }
-    if !path_ok {
-        return Err("publish.json: path must be a plain file path inside the repository".into());
+    if cfg.token.is_empty() || !cfg.token.chars().all(|c| c.is_ascii_graphic()) {
+        return Err("publish.json: token is missing or holds a space or a non-ASCII character".into());
     }
     Ok(cfg)
 }
@@ -192,143 +179,58 @@ pub fn render(data: &Value) -> String {
     out
 }
 
-/// The whole file: a fixed opening, when the figures were read, the figures.
+/// The whole text: a fixed opening, when the figures were read, the figures.
 fn document(figures: &str, now_secs: i64) -> String {
-    format!("# Claude usage\n\n{INTRO}\n\n{READ_AT}{}\n\n{figures}", iso_utc(now_secs))
+    format!("# Claude usage\n\n{INTRO}\n\nRead at: {}\n\n{figures}", iso_utc(now_secs))
 }
 
-/// The figures of a published file: everything after its "Read at" line.
-fn figures_of(document: &str) -> Option<&str> {
-    let at = document.find(READ_AT)?;
-    let rest = &document[at..];
-    Some(rest[rest.find('\n')?..].trim_start_matches('\n'))
-}
-
-/// The password line of `git credential fill`'s answer.
-fn password_of(answer: &str) -> Option<String> {
-    answer
-        .lines()
-        .find_map(|l| l.strip_prefix("password="))
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(str::to_string)
-}
-
-/// The GitHub sign-in that `git push` uses on this machine. Never prompts:
-/// with nothing stored it fails, and nothing is published.
-fn git_token() -> Result<String, String> {
-    let mut cmd = Command::new("git");
-    cmd.args(["credential", "fill"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("can't run git: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(b"protocol=https\nhost=github.com\n\n");
-    }
-    let out = child.wait_with_output().map_err(|e| format!("git did not answer: {e}"))?;
-    password_of(&String::from_utf8_lossy(&out.stdout))
-        .ok_or_else(|| "git has no stored sign-in for github.com".to_string())
-}
-
-fn github(client: &reqwest::Client, method: reqwest::Method, cfg: &Config, token: &str) -> reqwest::RequestBuilder {
-    client
-        .request(method, format!("https://api.github.com/repos/{}/contents/{}", cfg.repo, cfg.path))
-        .bearer_auth(token)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
+async fn send(cfg: &Config, text: String) -> Result<(), String> {
+    let resp = reqwest::Client::new()
+        .put(&cfg.url)
+        .bearer_auth(&cfg.token)
+        .header("Content-Type", "text/markdown; charset=utf-8")
         .header("User-Agent", "desktop-dashboard")
-}
-
-/// Rewrites the file unless it already holds these figures.
-async fn push(cfg: &Config, figures: &str, now_secs: i64) -> Result<(), String> {
-    let token = tokio::time::timeout(GIT_WAIT, tokio::task::spawn_blocking(git_token))
-        .await
-        .map_err(|_| "git did not answer in time".to_string())?
-        .map_err(|e| format!("git task failed: {e}"))??;
-    let client = reqwest::Client::new();
-    let b64 = base64::engine::general_purpose::STANDARD;
-
-    let resp = github(&client, reqwest::Method::GET, cfg, &token)
+        .timeout(TIMEOUT)
+        .body(text)
         .send()
         .await
-        .map_err(|e| format!("network error: {e}"))?;
-    let sha = match resp.status().as_u16() {
-        200 => {
-            let file: Value = resp.json().await.map_err(|e| format!("bad answer: {e}"))?;
-            // After a restart the file may already hold these figures.
-            let packed: String = file["content"].as_str().unwrap_or("").split_whitespace().collect();
-            let current = b64.decode(packed).ok().and_then(|b| String::from_utf8(b).ok());
-            if current.as_deref().and_then(figures_of) == Some(figures) {
-                return Ok(());
-            }
-            file["sha"].as_str().map(str::to_string)
-        }
-        404 => None,
-        s => return Err(format!("reading {} gave HTTP {s}", cfg.path)),
-    };
-
-    let mut body = json!({
-        "message": format!("desktop-dashboard: Claude usage, read {}", iso_utc(now_secs)),
-        "content": b64.encode(document(figures, now_secs)),
-    });
-    if let Some(sha) = sha {
-        body["sha"] = json!(sha);
-    }
-    let resp = github(&client, reqwest::Method::PUT, cfg, &token)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("network error: {e}"))?;
+        // Without the address: an error text must not carry anything from publish.json.
+        .map_err(|e| format!("network error: {}", e.without_url()))?;
     match resp.status().as_u16() {
-        200 | 201 => Ok(()),
-        s => Err(format!("writing {} gave HTTP {s}", cfg.path)),
+        200..=299 => Ok(()),
+        s => Err(format!("the receiver answered HTTP {s}")),
     }
 }
 
-/// True when these figures should be written now: they differ from what was
-/// last written, and the last try is long enough ago.
-fn due(state: &State, figures: &str, now: Instant) -> bool {
-    state.published.as_deref() != Some(figures)
-        && state.last_try.map_or(true, |t| now.duration_since(t) >= MIN_GAP)
+/// True when the last try is long enough ago.
+fn due(last_try: Option<Instant>, now: Instant) -> bool {
+    last_try.map_or(true, |t| now.duration_since(t) >= WRITE_EVERY)
 }
 
 /// Called with every fresh usage payload. Does nothing without `publish.json`.
 pub async fn claude_usage(data: Value) {
     let Some(cfg) = load_config() else { return };
-    let figures = render(&data);
     {
-        let Ok(mut state) = STATE.lock() else { return };
-        if !due(&state, &figures, Instant::now()) {
+        let Ok(mut last_try) = LAST_TRY.lock() else { return };
+        if !due(*last_try, Instant::now()) {
             return;
         }
-        // Counted from the try, not the success: a failure waits the hour too.
-        state.last_try = Some(Instant::now());
+        // Counted from the try, not the success: a failure waits its turn too.
+        *last_try = Some(Instant::now());
     }
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    match push(&cfg, &figures, now_secs).await {
-        Ok(()) => {
-            if let Ok(mut state) = STATE.lock() {
-                state.published = Some(figures);
-            }
-        }
-        Err(e) => eprintln!("[publish] {e}"),
+    if let Err(e) = send(&cfg, document(&render(&data), now_secs)).await {
+        eprintln!("[publish] {e}");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn sample() -> Value {
         json!({
@@ -387,52 +289,32 @@ mod tests {
     }
 
     #[test]
-    fn figures_come_back_out_of_a_document() {
-        let figures = render(&sample());
-        let doc = document(&figures, 1_798_048_800);
+    fn the_text_says_when_the_figures_were_read() {
+        let doc = document(&render(&sample()), 1_798_048_800);
         assert!(doc.starts_with("# Claude usage\n"));
-        assert!(doc.contains("Read at: 2026-12-23T18:00:00Z\n"));
-        assert_eq!(figures_of(&doc), Some(figures.as_str()));
-        assert_eq!(figures_of("no such line"), None);
-        // The time of reading is not part of the figures.
-        assert_eq!(figures_of(&document(&figures, 1_798_052_400)), Some(figures.as_str()));
+        assert!(doc.contains("\nRead at: 2026-12-23T18:00:00Z\n"));
+        assert!(doc.ends_with("usage credits): off\n"));
     }
 
     #[test]
-    fn written_only_when_changed_and_at_most_hourly() {
+    fn sends_at_most_every_five_minutes() {
         let now = Instant::now();
-        let fresh = State::default();
-        assert!(due(&fresh, "a", now));
-
-        let just_written = State { published: Some("a".into()), last_try: Some(now) };
-        assert!(!due(&just_written, "a", now + MIN_GAP * 3), "unchanged figures are never rewritten");
-        assert!(!due(&just_written, "b", now + MIN_GAP / 2), "a change waits for the hour");
-        assert!(due(&just_written, "b", now + MIN_GAP));
-
-        let just_failed = State { published: None, last_try: Some(now) };
-        assert!(!due(&just_failed, "a", now + MIN_GAP / 2), "a failure waits the hour too");
+        assert!(due(None, now));
+        assert!(!due(Some(now), now + WRITE_EVERY / 2));
+        assert!(due(Some(now), now + WRITE_EVERY));
     }
 
     #[test]
-    fn reads_the_password_line_of_gits_answer() {
-        let answer = "protocol=https\nhost=github.com\nusername=someone\npassword=abc123\r\n";
-        assert_eq!(password_of(answer).as_deref(), Some("abc123"));
-        assert_eq!(password_of("protocol=https\nhost=github.com\n"), None);
-        assert_eq!(password_of("password=\n"), None);
-    }
-
-    #[test]
-    fn config_accepts_only_plain_names() {
-        let ok = parse_config(r#"{"repo": "owner/name", "path": "context/claude-usage.md"}"#).unwrap();
-        assert_eq!((ok.repo.as_str(), ok.path.as_str()), ("owner/name", "context/claude-usage.md"));
+    fn config_needs_an_https_address_and_a_token() {
+        let ok = parse_config("\u{feff}{\"url\": \" https://example.workers.dev/live/claude-usage.md \", \"token\": \"abc123\\n\"}").unwrap();
+        assert_eq!(ok.url, "https://example.workers.dev/live/claude-usage.md");
+        assert_eq!(ok.token, "abc123");
         for bad in [
-            r#"{"repo": "owner", "path": "a.md"}"#,
-            r#"{"repo": "owner/name/extra", "path": "a.md"}"#,
-            r#"{"repo": "owner/na me", "path": "a.md"}"#,
-            r#"{"repo": "owner/name", "path": "../a.md"}"#,
-            r#"{"repo": "owner/name", "path": "/a.md"}"#,
-            r#"{"repo": "owner/name", "path": "a.md?ref=x"}"#,
-            r#"{"repo": "owner/name"}"#,
+            r#"{"url": "http://example.workers.dev/live/x.md", "token": "abc"}"#,
+            r#"{"url": "https://example.workers.dev/live/x.md", "token": ""}"#,
+            r#"{"url": "https://example.workers.dev/live/x.md", "token": "a b"}"#,
+            r#"{"url": "https://example.workers.dev/live/x.md"}"#,
+            r#"{"token": "abc"}"#,
             "not json",
         ] {
             assert!(parse_config(bad).is_err(), "{bad} should be refused");

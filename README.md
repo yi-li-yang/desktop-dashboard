@@ -63,27 +63,28 @@ The box is built to cost nothing you can notice: no child processes, no driver, 
 ## Publishing the usage figures
 
 A session that cannot reach this machine (a cloud agent, a phone) cannot see the
-widget. The widget can write the Claude usage figures to one file in a GitHub
-repository of yours, where such a session reads them. This is off until you add
-`publish.json` in `%APPDATA%\com.yili.desktop-dashboard`, next to `settings.json`:
+widget. The widget can send the Claude usage figures to an address of yours that
+keeps the latest copy, where such a session reads them. This is off until
+`publish.json` sits in `%APPDATA%\com.yili.desktop-dashboard`, next to `settings.json`:
 
 ```json
-{ "repo": "owner/name", "path": "context/claude-usage.md" }
+{ "url": "https://example.workers.dev/live/claude-usage.md", "token": "..." }
 ```
 
-- The file holds the plan, each limit's percentage used and reset time, the free
-  limit resets left with their end dates, the share of each free credit used, and
-  whether paid use past a limit is on. It holds no amount of money and no token. Use
-  a private repository: the figures also show when you work.
-- Every rewrite is a commit in that repository, so the file is rewritten at most once
-  an hour, and only when a figure changed (`MIN_GAP` in `src-tauri/src/publish.rs`).
-  Its "Read at" line says how old the figures are. The widget writes only while it
-  runs.
-- It signs in to GitHub the way `git push` does on this machine (it asks
-  `git credential fill` for the stored sign-in and never prompts), so there is no
-  key to make or renew. With no stored sign-in, nothing is written.
-- `publish.json` is read at every usage poll, so adding, changing or deleting it
-  takes effect within a minute, with no restart.
+- Every 5 minutes while it runs, the widget sends the text as one `PUT` to `url`, with
+  `token` as a bearer token. The receiver overwrites its one copy, so nothing piles up.
+  The interval is `WRITE_EVERY` in `src-tauri/src/publish.rs`; it is 5 minutes because
+  a small receiver may allow only so many writes a day.
+- The text holds the plan, each limit's percentage used and reset time, the free limit
+  resets left with their end dates, the share of each free credit used, and whether
+  paid use past a limit is on, under a "Read at" line. It holds no amount of money and
+  nothing of the Claude sign-in.
+- `url` must be https, so the token never travels in the clear. Do not type the token:
+  let the receiver's own setup script make it and write this file. `publish.json` is
+  read at every usage poll, so adding, changing or deleting it takes effect within
+  minutes, with no restart.
+- The receiver I use is a small Cloudflare Worker that agents read through a connector.
+  Any address that takes such a `PUT` works.
 
 ## Keeping usage credits off
 
