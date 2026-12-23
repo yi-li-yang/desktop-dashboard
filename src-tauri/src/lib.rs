@@ -1,5 +1,6 @@
 mod activity;
 mod providers;
+mod publish;
 mod state;
 
 use providers::ProviderError;
@@ -81,6 +82,10 @@ async fn run_provider(app: tauri::AppHandle, provider: Box<dyn providers::StatPr
                 .lock()
                 .unwrap()
                 .insert(provider.id().to_string(), payload.clone());
+        }
+        // The usage figures can also go to a file that other machines read (publish.rs).
+        if let (true, Some(data)) = (provider.id() == publish::SOURCE, payload.get("data")) {
+            tauri::async_runtime::spawn(publish::claude_usage(data.clone()));
         }
         let _ = app.emit(&event_name(provider.id()), payload);
 

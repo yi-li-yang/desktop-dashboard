@@ -8,7 +8,7 @@ A small desktop widget (Tauri v2) made of independent sections: live Claude Code
 ## How it works
 
 - Reads the OAuth token Claude Code stores in `~/.claude/.credentials.json` (login with `claude` first).
-- Polls the same endpoint that powers Claude Code's `/usage` (`GET https://api.anthropic.com/api/oauth/usage`) every 5 minutes, with exponential backoff on rate limits (the endpoint is undocumented and strict about polling).
+- Polls the same endpoint that powers Claude Code's `/usage` (`GET https://api.anthropic.com/api/oauth/usage`) every minute, with exponential backoff on rate limits (the endpoint is undocumented and strict about polling). The prepaid balance is read every 5 minutes.
 - Asks that endpoint with `?cedar_ember=1` and the Claude Code CLI user agent; without both, it leaves out the free limit resets. The plan badge (for example `max 5x`) comes from the account profile, because the plan stored in the credentials file can be out of date after an upgrade.
 - Also shows today's (and, once published, tomorrow's) Octopus Agile half-hourly prices for region C (London; `REGION` in `octopus_agile.rs`) from the public Octopus API (no key): the current price (in the colour of its own column in the chart), each day's lowest and highest half hour, and a "Paid to use" label with an edged section when the price is negative. With your own Octopus API key it also shows what your tariff has saved against Flexible Octopus since you left it (see below).
 - Hover over a row in the Claude box to see what it counts (which models and which apps), when it resets, and what happens at the limit.
@@ -59,6 +59,35 @@ Says whether the machine keeps up with a game, a training run or a build. It rea
 There is no CPU temperature: Windows gives it only to programs with a kernel driver, and the value it does give without one is a motherboard zone, not the processor.
 
 The box is built to cost nothing you can notice: no child processes, no driver, no administrator rights. CPU and memory come from `sysinfo`, the GPU from the NVIDIA driver's own library (`nvml-wrapper`; without an NVIDIA driver the GPU rows are left out). The process list is the one costly reading, so it runs every 30 seconds. Measured on a release build, the readings use about 0.5% of one core.
+
+## Publishing the usage figures
+
+A session that cannot reach this machine (a cloud agent, a phone) cannot see the
+widget. The widget can send the Claude usage figures to an address of yours that
+keeps the latest copy, where such a session reads them. This is off until
+`publish.json` sits in `%APPDATA%\com.yili.desktop-dashboard`, next to `settings.json`:
+
+```json
+{ "url": "https://example.workers.dev/live/claude-usage.md", "token": "..." }
+```
+
+- While it runs, the widget sends the text as one `PUT` to `url`, with `token` as a
+  bearer token: every 5 minutes from 08:00 to midnight London time, once an hour at
+  night. That is 200 sends a day, because a small receiver may allow only so many
+  writes a day (the numbers are at the top of `src-tauri/src/publish.rs`). The receiver
+  overwrites its one copy, so nothing piles up.
+- Each send carries a `Next-Write-Seconds` header: how long until the next one at the
+  latest. A receiver can call the text stale when that promise is broken.
+- The text holds the plan, each limit's percentage used and reset time, the free limit
+  resets left with their end dates, the share of each free credit used, and whether
+  paid use past a limit is on, under a "Read at" line. It holds no amount of money and
+  nothing of the Claude sign-in.
+- `url` must be https, so the token never travels in the clear. Do not type the token:
+  let the receiver's own setup script make it and write this file. `publish.json` is
+  read at every usage poll, so adding, changing or deleting it takes effect within
+  minutes, with no restart.
+- The receiver I use is a small Cloudflare Worker that agents read through a connector.
+  Any address that takes such a `PUT` works.
 
 ## Keeping usage credits off
 
