@@ -71,10 +71,13 @@ keeps the latest copy, where such a session reads them. This is off until
 { "url": "https://example.workers.dev/live/claude-usage.md", "token": "..." }
 ```
 
-- Every 5 minutes while it runs, the widget sends the text as one `PUT` to `url`, with
-  `token` as a bearer token. The receiver overwrites its one copy, so nothing piles up.
-  The interval is `WRITE_EVERY` in `src-tauri/src/publish.rs`; it is 5 minutes because
-  a small receiver may allow only so many writes a day.
+- While it runs, the widget sends the text as one `PUT` to `url`, with `token` as a
+  bearer token: every 5 minutes from 08:00 to midnight London time, once an hour at
+  night. That is 200 sends a day, because a small receiver may allow only so many
+  writes a day (the numbers are at the top of `src-tauri/src/publish.rs`). The receiver
+  overwrites its one copy, so nothing piles up.
+- Each send carries a `Next-Write-Seconds` header: how long until the next one at the
+  latest. A receiver can call the text stale when that promise is broken.
 - The text holds the plan, each limit's percentage used and reset time, the free limit
   resets left with their end dates, the share of each free credit used, and whether
   paid use past a limit is on, under a "Read at" line. It holds no amount of money and

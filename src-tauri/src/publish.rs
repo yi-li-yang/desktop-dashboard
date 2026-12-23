@@ -7,10 +7,11 @@
 // `scripts/setup-publish.ps1` writes that file and never shows the token.
 // Only percentages, reset times and counts leave the machine: no amount of
 // money, and nothing of the Claude sign-in. The text goes out as one PUT
-// with the token as a bearer token, every 5 minutes while the widget runs;
-// the receiver overwrites its one copy, so nothing piles up anywhere.
+// with the token as a bearer token: every 5 minutes from 08:00 to midnight
+// London time, once an hour at night, while the widget runs. The receiver
+// overwrites its one copy, so nothing piles up anywhere.
 
-use crate::providers::uk_time::{iso_utc, parse_iso};
+use crate::providers::uk_time::{iso_utc, london_offset, parse_iso};
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -20,12 +21,17 @@ use std::time::{Duration, Instant};
 /// The provider whose payload is published.
 pub const SOURCE: &str = "claude-usage";
 /// A receiver may allow only so many writes a day (Cloudflare's free plan
-/// gives a whole account 1,000 writes to its key-value store), so this stays
-/// well below one a minute: 288 a day.
-const WRITE_EVERY: Duration = Duration::from_secs(5 * 60);
+/// gives a whole account 1,000 writes to its key-value store, and other things
+/// need some). So: every 5 minutes in the hours the figures are used, once an
+/// hour in the night. That is 16 x 12 + 8 = 200 writes a day.
+const DAY_EVERY: Duration = Duration::from_secs(5 * 60);
+const NIGHT_EVERY: Duration = Duration::from_secs(60 * 60);
+/// The day runs from this hour to midnight, London time.
+const DAY_STARTS_HOUR: i64 = 8;
 const TIMEOUT: Duration = Duration::from_secs(20);
 const INTRO: &str = "Sent by the desktop dashboard (yi-li-yang/desktop-dashboard) from the PC where it runs, \
-every 5 minutes. Times are UTC. The figures are as old as \"Read at\".";
+every 5 minutes from 08:00 to midnight London time and once an hour at night. Times are UTC. \
+The figures are as old as \"Read at\".";
 
 #[derive(Debug, Deserialize)]
 struct Config {
@@ -184,12 +190,14 @@ fn document(figures: &str, now_secs: i64) -> String {
     format!("# Claude usage\n\n{INTRO}\n\nRead at: {}\n\n{figures}", iso_utc(now_secs))
 }
 
-async fn send(cfg: &Config, text: String) -> Result<(), String> {
+async fn send(cfg: &Config, text: String, next_within: Duration) -> Result<(), String> {
     let resp = reqwest::Client::new()
         .put(&cfg.url)
         .bearer_auth(&cfg.token)
         .header("Content-Type", "text/markdown; charset=utf-8")
         .header("User-Agent", "desktop-dashboard")
+        // The receiver calls the text stale when this promise is broken.
+        .header("Next-Write-Seconds", next_within.as_secs().to_string())
         .timeout(TIMEOUT)
         .body(text)
         .send()
@@ -202,27 +210,40 @@ async fn send(cfg: &Config, text: String) -> Result<(), String> {
     }
 }
 
+/// How long to wait between two sends at this instant (unix seconds): by the
+/// clock in London, summer time included.
+fn write_every(utc_secs: i64) -> Duration {
+    let hour = (utc_secs + london_offset(utc_secs)).rem_euclid(86_400) / 3600;
+    if hour >= DAY_STARTS_HOUR { DAY_EVERY } else { NIGHT_EVERY }
+}
+
+/// After a send at this instant, the longest time until the next one. A send
+/// just before midnight is followed by one an hour later, not 5 minutes later.
+fn next_write_within(utc_secs: i64) -> Duration {
+    write_every(utc_secs + DAY_EVERY.as_secs() as i64)
+}
+
 /// True when the last try is long enough ago.
-fn due(last_try: Option<Instant>, now: Instant) -> bool {
-    last_try.map_or(true, |t| now.duration_since(t) >= WRITE_EVERY)
+fn due(last_try: Option<Instant>, now: Instant, every: Duration) -> bool {
+    last_try.map_or(true, |t| now.duration_since(t) >= every)
 }
 
 /// Called with every fresh usage payload. Does nothing without `publish.json`.
 pub async fn claude_usage(data: Value) {
     let Some(cfg) = load_config() else { return };
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     {
         let Ok(mut last_try) = LAST_TRY.lock() else { return };
-        if !due(*last_try, Instant::now()) {
+        if !due(*last_try, Instant::now(), write_every(now_secs)) {
             return;
         }
         // Counted from the try, not the success: a failure waits its turn too.
         *last_try = Some(Instant::now());
     }
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
-    if let Err(e) = send(&cfg, document(&render(&data), now_secs)).await {
+    if let Err(e) = send(&cfg, document(&render(&data), now_secs), next_write_within(now_secs)).await {
         eprintln!("[publish] {e}");
     }
 }
@@ -297,11 +318,42 @@ mod tests {
     }
 
     #[test]
-    fn sends_at_most_every_five_minutes() {
+    fn waits_its_turn_between_sends() {
         let now = Instant::now();
-        assert!(due(None, now));
-        assert!(!due(Some(now), now + WRITE_EVERY / 2));
-        assert!(due(Some(now), now + WRITE_EVERY));
+        assert!(due(None, now, DAY_EVERY));
+        assert!(!due(Some(now), now + DAY_EVERY / 2, DAY_EVERY));
+        assert!(due(Some(now), now + DAY_EVERY, DAY_EVERY));
+        assert!(!due(Some(now), now + DAY_EVERY, NIGHT_EVERY));
+    }
+
+    #[test]
+    fn five_minutes_by_day_and_an_hour_by_night_in_london_time() {
+        let at = |iso: &str| parse_iso(iso).unwrap();
+        // Winter: London is on UTC.
+        assert_eq!(write_every(at("2026-12-23T07:59:59Z")), NIGHT_EVERY);
+        assert_eq!(write_every(at("2026-12-23T08:00:00Z")), DAY_EVERY);
+        assert_eq!(write_every(at("2026-12-23T23:59:59Z")), DAY_EVERY);
+        assert_eq!(write_every(at("2026-12-24T00:00:00Z")), NIGHT_EVERY);
+        // Summer: 08:00 in London is 07:00 UTC, and midnight is 23:00 UTC.
+        assert_eq!(write_every(at("2026-07-01T06:59:59Z")), NIGHT_EVERY);
+        assert_eq!(write_every(at("2026-07-01T07:00:00Z")), DAY_EVERY);
+        assert_eq!(write_every(at("2026-07-01T23:00:00Z")), NIGHT_EVERY);
+        // 16 hours of 12 sends and 8 hours of 1.
+        let day = at("2026-12-23T00:00:00Z");
+        let sends: u64 = (0..24).map(|h| 3600 / write_every(day + h * 3600).as_secs()).sum();
+        assert_eq!(sends, 200);
+    }
+
+    #[test]
+    fn the_promise_of_the_next_send_holds_at_both_edges_of_the_day() {
+        let at = |iso: &str| parse_iso(iso).unwrap();
+        assert_eq!(next_write_within(at("2026-12-23T12:00:00Z")), DAY_EVERY);
+        // The last sends of the day are followed by the first of the night.
+        assert_eq!(next_write_within(at("2026-12-23T23:54:59Z")), DAY_EVERY);
+        assert_eq!(next_write_within(at("2026-12-23T23:57:00Z")), NIGHT_EVERY);
+        assert_eq!(next_write_within(at("2026-12-24T03:00:00Z")), NIGHT_EVERY);
+        // A send just before 08:00 is followed by one 5 minutes later.
+        assert_eq!(next_write_within(at("2026-12-24T07:58:00Z")), DAY_EVERY);
     }
 
     #[test]
