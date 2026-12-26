@@ -4,7 +4,11 @@
 //
 //   { "url": "https://example.workers.dev/live/claude-usage.md", "token": "..." }
 //
-// `scripts/setup-publish.ps1` writes that file and never shows the token.
+// `connector/scripts/setup-live-writer.ps1` in the master-control repository
+// writes that file and never shows the token. The file must be in the real
+// %APPDATA%: a packaged app such as the Claude desktop app gives its child
+// processes a private copy of that folder, which a widget started by Windows
+// does not see, and then nothing is sent and nothing says so.
 // Only percentages, reset times and counts leave the machine: no amount of
 // money, and nothing of the Claude sign-in. The text goes out as one PUT
 // with the token as a bearer token: every 5 minutes from 08:00 to midnight

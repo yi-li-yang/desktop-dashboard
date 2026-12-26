@@ -88,6 +88,12 @@ keeps the latest copy, where such a session reads them. This is off until
   minutes, with no restart.
 - The receiver I use is a small Cloudflare Worker that agents read through a connector.
   Any address that takes such a `PUT` works.
+- Sending stops when the widget stops, and a missing `publish.json` is silent. Two
+  things once stopped it for three days: the widget had been started from inside the
+  Claude desktop app, so it ended when that app updated; and `publish.json` had been
+  written from inside that app, which gives its child processes a private copy of
+  `%APPDATA%` that a widget started by Windows does not see. So have Windows start
+  the widget (below), and write `publish.json` from an ordinary terminal.
 
 ## Keeping usage credits off
 
@@ -146,6 +152,11 @@ widget, builds, and opens the new exe. Windows will not overwrite an exe that is
 running, so a plain build fails with "Access is denied" while the widget is open.
 Settings, window position and `octopus.json` stay in
 `%APPDATA%\com.yili.desktop-dashboard`.
+
+To keep it running, run `scripts\keep-running.ps1` once (Windows). It registers a
+scheduled task that starts the widget when you sign in and again within 5 minutes
+whenever it is not running; `npm run update` then opens the new exe through that
+task. `-Remove` takes the task away.
 
 ## Adding a new stat card
 
