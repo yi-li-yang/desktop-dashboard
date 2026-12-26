@@ -87,6 +87,8 @@ export interface StatsPayload<T = ClaudeUsageData> {
   error?: { kind: string; message: string };
   fetched_at: number;
   next_poll_secs: number;
+  /** Why the usage figures are not being sent to the address in publish.json. */
+  not_sending?: string;
 }
 
 // "Spending now" detection, from two cheap signals. Either one stays lit for
@@ -576,11 +578,24 @@ function renderPrepaid(p: PrepaidData | null | undefined): string {
   return `<div class="prepaid-block">${html}</div>`;
 }
 
+/** Says under the box that the figures are not being sent, or takes that away. */
+function showNotSending(container: HTMLElement, reason: string | undefined): void {
+  container.querySelector(".not-sending")?.remove();
+  if (reason) {
+    container.insertAdjacentHTML(
+      "beforeend",
+      `<div class="card-error not-sending">Usage figures are not being sent: ${escapeHtml(reason)}.</div>`,
+    );
+  }
+}
+
 export function renderClaudeUsage(container: HTMLElement, payload: StatsPayload): void {
   if (!payload.ok) {
     if (!container.querySelector(".usage-row") && !container.querySelector(".spending-section")) {
       container.innerHTML = `<div class="card-error">${payload.error?.message ?? "Unknown error"}</div>`;
     }
+    // A failed read keeps the last figures on screen, but this is still true.
+    showNotSending(container, payload.not_sending);
     return;
   }
 
@@ -632,6 +647,7 @@ export function renderClaudeUsage(container: HTMLElement, payload: StatsPayload)
   html += renderPrepaid(d.prepaid);
 
   container.innerHTML = html || `<div class="card-error">No usage data returned</div>`;
+  showNotSending(container, payload.not_sending);
 
   // Attach handlers for setting/editing budget
   container.querySelectorAll(".btn-set-budget, .clickable-budget").forEach((btn) => {

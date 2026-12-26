@@ -1,10 +1,15 @@
 // Sends the Claude usage figures to an address that keeps the latest copy, so
-// that a session that cannot reach this machine can still read them. Off
-// unless `publish.json` sits next to `settings.json`:
+// that a session that cannot reach this machine can still read them. It needs
+// `publish.json` next to `settings.json`:
 //
 //   { "url": "https://example.workers.dev/live/claude-usage.md", "token": "..." }
 //
-// `scripts/setup-publish.ps1` writes that file and never shows the token.
+// `connector/scripts/setup-live-writer.ps1` in the master-control repository
+// writes that file and never shows the token. The file must be in the real
+// %APPDATA%: a packaged app such as the Claude desktop app gives its child
+// processes a private copy of that folder, which a widget started by Windows
+// does not see. Without a usable file nothing is sent, and the Claude usage box
+// says so (`not_sending`).
 // Only percentages, reset times and counts leave the machine: no amount of
 // money, and nothing of the Claude sign-in. The text goes out as one PUT
 // with the token as a bearer token: every 5 minutes from 08:00 to midnight
@@ -46,22 +51,24 @@ fn config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("com.yili.desktop-dashboard").join("publish.json"))
 }
 
-/// Where to publish, or None when there is no usable `publish.json`.
-fn load_config() -> Option<Config> {
-    let text = std::fs::read_to_string(config_path()?).ok()?;
-    match parse_config(&text) {
-        Ok(cfg) => Some(cfg),
-        Err(e) => {
-            eprintln!("[publish] {e}");
-            None
-        }
-    }
+/// Where to publish, or why there is no usable `publish.json`.
+fn load_config() -> Result<Config, String> {
+    let path = config_path().ok_or("this system has no settings folder")?;
+    let text = std::fs::read_to_string(&path).map_err(|_| format!("there is no publish.json in {}", path.parent().unwrap_or(&path).display()))?;
+    parse_config(&text)
+}
+
+/// Why the figures are not being sent, for the usage box to show; None when
+/// `publish.json` is usable. The text never holds anything from the file.
+pub fn not_sending() -> Option<String> {
+    load_config().err()
 }
 
 fn parse_config(text: &str) -> Result<Config, String> {
     // Windows editors and PowerShell often put a byte-order mark first.
     let mut cfg: Config = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("publish.json is not valid: {e}"))?;
+        // Line and column only: serde's own text can quote a value from the file.
+        .map_err(|e| format!("publish.json is not valid (line {}, column {})", e.line(), e.column()))?;
     cfg.url = cfg.url.trim().to_string();
     cfg.token = cfg.token.trim().to_string();
     // The token must never travel in the clear.
@@ -228,9 +235,10 @@ fn due(last_try: Option<Instant>, now: Instant, every: Duration) -> bool {
     last_try.map_or(true, |t| now.duration_since(t) >= every)
 }
 
-/// Called with every fresh usage payload. Does nothing without `publish.json`.
+/// Called with every fresh usage payload. Does nothing without a usable
+/// `publish.json`; `not_sending` gives the reason to the usage box.
 pub async fn claude_usage(data: Value) {
-    let Some(cfg) = load_config() else { return };
+    let Ok(cfg) = load_config() else { return };
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -371,5 +379,12 @@ mod tests {
         ] {
             assert!(parse_config(bad).is_err(), "{bad} should be refused");
         }
+    }
+
+    #[test]
+    fn the_reason_for_a_bad_file_quotes_nothing_from_it() {
+        let reason = parse_config(r#"{"url": "https://example.workers.dev/live/x.md", "token": 12345678}"#).unwrap_err();
+        assert!(reason.starts_with("publish.json is not valid (line 1, column "), "{reason}");
+        assert!(!reason.contains("12345678"));
     }
 }

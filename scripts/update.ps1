@@ -16,6 +16,16 @@ Get-CimInstance Win32_Process -Filter "Name = 'desktop-dashboard.exe'" |
   }
 
 npm run tauri build
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$built = $LASTEXITCODE
 
-Start-Process $exe
+# Open the widget even after a failed build: the old exe is still there.
+$taskName = 'desktop-dashboard at sign-in'
+if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+  # Through the task scheduler, so the widget does not belong to the program
+  # that ran this script (see start-at-sign-in.ps1 for why that matters).
+  Start-ScheduledTask -TaskName $taskName
+} else {
+  Start-Process $exe
+  Write-Host "The widget now runs as a child of this shell. Run scripts\start-at-sign-in.ps1 once to have Windows start it."
+}
+exit $built
