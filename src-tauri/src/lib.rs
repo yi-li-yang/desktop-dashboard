@@ -61,7 +61,7 @@ async fn run_provider(app: tauri::AppHandle, provider: Box<dyn providers::StatPr
             }
         };
 
-        let payload = match result {
+        let mut payload = match result {
             Ok(data) => json!({
                 "ok": true,
                 "data": data,
@@ -83,9 +83,14 @@ async fn run_provider(app: tauri::AppHandle, provider: Box<dyn providers::StatPr
                 .unwrap()
                 .insert(provider.id().to_string(), payload.clone());
         }
-        // The usage figures can also go to a file that other machines read (publish.rs).
-        if let (true, Some(data)) = (provider.id() == publish::SOURCE, payload.get("data")) {
-            tauri::async_runtime::spawn(publish::claude_usage(data.clone()));
+        // The usage figures also go to an address that other machines read
+        // (publish.rs); when they cannot, the box says why.
+        if provider.id() == publish::SOURCE {
+            if let Some(reason) = publish::not_sending() {
+                payload["not_sending"] = json!(reason);
+            } else if let Some(data) = payload.get("data") {
+                tauri::async_runtime::spawn(publish::claude_usage(data.clone()));
+            }
         }
         let _ = app.emit(&event_name(provider.id()), payload);
 
